@@ -317,12 +317,12 @@ async def revoke_user_access(
     if db_desktop.user_id != db_user.id:
         raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Only the desktop owner can revoke access")
 
-    authid = await desktop_backend.revoke_user_access(db, db_access)
+    authids = await desktop_backend.revoke_user_access(db, db_access)
 
-    # tell the desktop, for it to end what the user still has open there
+    # tell the desktop, for it to end what the user and their desktops still have open there
     await (
         component.session.publish(helpers.TOPIC_ACCESS_REVOKE.format(machine_id=db_desktop.authid))
-        .args(authid)
+        .args(*authids)
         .options(acknowledge=True)
         .execute()
     )
