@@ -317,7 +317,7 @@ async def test_revoking_access_tells_the_desktop(monkeypatch):
         "get_desktop_by_id",
         AsyncMock(return_value=SimpleNamespace(user_id=1, authid="machine-1")),
     )
-    revoke = AsyncMock(return_value="member@example.com")
+    revoke = AsyncMock(return_value=["member@example.com", "member-machine"])
     monkeypatch.setattr(desktop.desktop_backend, "revoke_user_access", revoke)
     published = []
 
@@ -341,7 +341,8 @@ async def test_revoking_access_tells_the_desktop(monkeypatch):
     revoke_handler = desktop.component.procedures["com.deskconn.desktop.access.user.revoke"]
     await revoke_handler(rs, SimpleNamespace(authid="owner@example.com"), db=object())
     revoke.assert_awaited_once()
-    assert published == [(helpers.TOPIC_ACCESS_REVOKE.format(machine_id="machine-1"), ["member@example.com"])]
+    topic = helpers.TOPIC_ACCESS_REVOKE.format(machine_id="machine-1")
+    assert published == [(topic, ["member@example.com", "member-machine"])]
 
 
 @pytest.mark.asyncio

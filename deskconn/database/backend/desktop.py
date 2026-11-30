@@ -189,13 +189,17 @@ async def update_user_access_role(
     return db_access
 
 
-async def revoke_user_access(db: AsyncSession, db_access: models.DesktopUserAccess) -> str:
-    """Deletes db_access, and returns the authid (email) of the user who had it."""
+async def revoke_user_access(db: AsyncSession, db_access: models.DesktopUserAccess) -> list[str]:
+    """Deletes db_access, and returns the authids that lost access with it: the user's (their
+    email), then their own desktops', which the desktop trusted for as long as the user had
+    access (see get_desktop_access_public_keys)."""
     result = await db.execute(select(models.User.email).where(models.User.id == db_access.user_id))
     authid = result.scalar_one()
+    result = await db.execute(select(models.Desktop.authid).where(models.Desktop.user_id == db_access.user_id))
+    desktops = list(result.scalars().all())
     await db.delete(db_access)
     await db.commit()
-    return authid
+    return [authid, *desktops]
 
 
 async def create_desktop_invite(
