@@ -265,6 +265,10 @@ async def test_desktop_access_keys_carry_login_key_expiry():
         ("member@example.com", "login", "member", expires),
         ("member@example.com", "login", "member", later),
         ("machine-1", "desktop", "owner", None),
+        # every user with access, keys or not
+        ("owner@example.com", None, "owner", None),
+        ("member@example.com", None, "member", None),
+        ("guest@example.com", None, "member", None),
     ]
     db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: rows)))
 
@@ -283,7 +287,61 @@ async def test_desktop_access_keys_carry_login_key_expiry():
             "key_expires_at": {"login": int(later.timestamp())},
         },
         {"authid": "machine-1", "authorized_keys": ["desktop"], "authrole": "owner", "key_expires_at": {}},
+        {"authid": "guest@example.com", "authorized_keys": [], "authrole": "member", "key_expires_at": {}},
     ]
+
+
+@pytest.mark.asyncio
+async def test_desktop_access_keys_say_every_user_with_access_is_listed(monkeypatch):
+    listed = [{"authid": "owner@example.com", "authorized_keys": [], "authrole": "owner", "key_expires_at": {}}]
+    monkeypatch.setattr(desktop.desktop_backend, "get_desktop_by_authid", AsyncMock(return_value=SimpleNamespace(id=1)))
+    monkeypatch.setattr(desktop.desktop_backend, "get_desktop_access_public_keys", AsyncMock(return_value=listed))
+
+    result = await desktop.component.procedures["com.deskconn.desktop.access.key.list"](
+        SimpleNamespace(authid="machine-1"), db=object()
+    )
+    assert result.args == [listed]
+    assert result.kwargs == {"access_complete": True}
+
+
+@pytest.mark.asyncio
+async def test_revoking_access_tells_the_desktop(monkeypatch):
+    from deskconn import models, schemas
+
+    owner = SimpleNamespace(id=1, email="owner@example.com")
+    access = SimpleNamespace(id=2, role=models.DesktopAccessRole.member, desktop_id=3)
+    monkeypatch.setattr(desktop.user_backend, "get_user_by_email", AsyncMock(return_value=owner))
+    monkeypatch.setattr(desktop.desktop_backend, "get_user_access_by_id", AsyncMock(return_value=access))
+    monkeypatch.setattr(
+        desktop.desktop_backend,
+        "get_desktop_by_id",
+        AsyncMock(return_value=SimpleNamespace(user_id=1, authid="machine-1")),
+    )
+    revoke = AsyncMock(return_value="member@example.com")
+    monkeypatch.setattr(desktop.desktop_backend, "revoke_user_access", revoke)
+    published = []
+
+    class Publication:
+        def __init__(self, topic):
+            self.topic = topic
+
+        def args(self, *args):
+            published.append((self.topic, list(args)))
+            return self
+
+        def options(self, **_):
+            return self
+
+        async def execute(self):
+            return None
+
+    monkeypatch.setattr(desktop.component, "_session", SimpleNamespace(publish=Publication))
+
+    rs = schemas.DesktopAccessRevoke(access_id="6f1c1b52-8c1e-4a8e-9a55-5d1c2a1b3c4d")
+    revoke_handler = desktop.component.procedures["com.deskconn.desktop.access.user.revoke"]
+    await revoke_handler(rs, SimpleNamespace(authid="owner@example.com"), db=object())
+    revoke.assert_awaited_once()
+    assert published == [(helpers.TOPIC_ACCESS_REVOKE.format(machine_id="machine-1"), ["member@example.com"])]
 
 
 @pytest.mark.asyncio

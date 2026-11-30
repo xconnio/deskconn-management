@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from sqlalchemy.orm import joinedload
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, exists, Sequence, delete, union_all, func, null, DateTime
+from sqlalchemy import select, exists, Sequence, delete, union_all, func, null, DateTime, String
 
 from deskconn import models, schemas, helpers
 
@@ -189,9 +189,13 @@ async def update_user_access_role(
     return db_access
 
 
-async def revoke_user_access(db: AsyncSession, db_access: models.DesktopUserAccess) -> None:
+async def revoke_user_access(db: AsyncSession, db_access: models.DesktopUserAccess) -> str:
+    """Deletes db_access, and returns the authid (email) of the user who had it."""
+    result = await db.execute(select(models.User.email).where(models.User.id == db_access.user_id))
+    authid = result.scalar_one()
     await db.delete(db_access)
     await db.commit()
+    return authid
 
 
 async def create_desktop_invite(
@@ -307,8 +311,9 @@ async def cancel_desktop_invite(db: AsyncSession, invite: models.DesktopInvite) 
 
 
 async def get_desktop_access_public_keys(db: AsyncSession, desktop_id: UUID) -> list[dict[str, Any]]:
-    """Each user with access to the desktop, with their keys and role. key_expires_at maps the
-    keys that expire (login keys) to when, in Unix seconds; device and desktop keys don't."""
+    """Each user with access to the desktop, with their keys and role, a user without keys
+    too. key_expires_at maps the keys that expire (login keys) to when, in Unix seconds;
+    device and desktop keys don't."""
     no_expiry = null().cast(DateTime(timezone=True)).label("expires_at")
     base_users = (
         select(models.DesktopUserAccess.user_id.label("user_id"), models.DesktopUserAccess.role.label("authrole"))
@@ -346,7 +351,15 @@ async def get_desktop_access_public_keys(db: AsyncSession, desktop_id: UUID) -> 
         no_expiry,
     ).join(base_users, models.Desktop.user_id == base_users.c.user_id)
 
-    keys_union = union_all(principal_query, device_query, desktop_query).subquery()
+    # Every user with access, keys or not: the desktop knows who has access, not only who has keys.
+    access_query = select(
+        models.User.email.label("authid"),
+        null().cast(String).label("public_key"),
+        base_users.c.authrole,
+        no_expiry,
+    ).join(base_users, models.User.id == base_users.c.user_id)
+
+    keys_union = union_all(principal_query, device_query, desktop_query, access_query).subquery()
 
     stmt = select(
         keys_union.c.authid, keys_union.c.public_key, keys_union.c.authrole, keys_union.c.expires_at
@@ -365,6 +378,8 @@ async def get_desktop_access_public_keys(db: AsyncSession, desktop_id: UUID) -> 
             }
 
         authorization = desktop_authorizations[authid]
+        if public_key is None:
+            continue
         if public_key not in authorization["authorized_keys"]:
             authorization["authorized_keys"].append(public_key)
         # a key that is also a device or desktop key doesn't expire; one listed twice expires last

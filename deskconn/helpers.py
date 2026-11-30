@@ -49,6 +49,7 @@ TOPIC_DESKTOP_DETACH = "com.deskconn.desktop.{machine_id}.detach"
 RPC_KILL_SESSION = "wamp.session.kill_by_authid"
 TOPIC_KEY_ADD = "com.deskconn.desktop.{machine_id}.key.add"
 TOPIC_KEY_REMOVE = "com.deskconn.desktop.{machine_id}.key.remove"
+TOPIC_ACCESS_REVOKE = "com.deskconn.desktop.{machine_id}.access.revoke"
 
 X_DEBUG = os.getenv("X_DEBUG", "false").lower() in ("true", "1", "yes", "on")
 

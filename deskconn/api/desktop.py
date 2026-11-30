@@ -317,7 +317,15 @@ async def revoke_user_access(
     if db_desktop.user_id != db_user.id:
         raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Only the desktop owner can revoke access")
 
-    await desktop_backend.revoke_user_access(db, db_access)
+    authid = await desktop_backend.revoke_user_access(db, db_access)
+
+    # tell the desktop, for it to end what the user still has open there
+    await (
+        component.session.publish(helpers.TOPIC_ACCESS_REVOKE.format(machine_id=db_desktop.authid))
+        .args(authid)
+        .options(acknowledge=True)
+        .execute()
+    )
 
 
 @component.register("com.deskconn.desktop.access.user.list", response_model=schemas.DesktopUserAccessDetailGet)
@@ -350,4 +358,9 @@ async def access_keys(details: CallDetails, db: AsyncSession = Depends(get_datab
     if db_desktop is None:
         raise ApplicationError(uris.ERROR_DESKTOP_NOT_FOUND, f"Desktop with authid '{details.authid}' not found")
 
-    return await desktop_backend.get_desktop_access_public_keys(db, db_desktop.id)
+    # access_complete: every user with access is listed, keys or not (older services listed
+    # only users with keys), so a user missing from it has none.
+    return Result(
+        args=[await desktop_backend.get_desktop_access_public_keys(db, db_desktop.id)],
+        kwargs={"access_complete": True},
+    )
