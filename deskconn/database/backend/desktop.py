@@ -193,13 +193,22 @@ async def revoke_user_access(db: AsyncSession, db_access: models.DesktopUserAcce
     """Deletes db_access, and returns the authids that lost access with it: the user's (their
     email), then their own desktops', which the desktop trusted for as long as the user had
     access (see get_desktop_access_public_keys)."""
-    result = await db.execute(select(models.User.email).where(models.User.id == db_access.user_id))
-    authid = result.scalar_one()
-    result = await db.execute(select(models.Desktop.authid).where(models.Desktop.user_id == db_access.user_id))
-    desktops = list(result.scalars().all())
+    authids = await access_authids(db, db_access.user_id)
     await db.delete(db_access)
     await db.commit()
-    return [authid, *desktops]
+    return authids
+
+
+async def access_authids(db: AsyncSession, user_id: UUID) -> list[str]:
+    """Returns the authids a user's access to a desktop applies to: the user's (their email), then
+    their own desktops' (see get_desktop_access_public_keys)."""
+    stmt = select(models.User.email).where(models.User.id == user_id)
+    result = await db.execute(stmt)
+    authid = result.scalar_one()
+
+    stmt = select(models.Desktop.authid).where(models.Desktop.user_id == user_id)
+    result = await db.execute(stmt)
+    return [authid, *result.scalars().all()]
 
 
 async def create_desktop_invite(

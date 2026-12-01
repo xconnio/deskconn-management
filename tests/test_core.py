@@ -7,7 +7,7 @@ import os
 import subprocess
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 from xconn._client.async_ import _setup, register_async
@@ -343,6 +343,99 @@ async def test_revoking_access_tells_the_desktop(monkeypatch):
     revoke.assert_awaited_once()
     topic = helpers.TOPIC_ACCESS_REVOKE.format(machine_id="machine-1")
     assert published == [(topic, ["member@example.com", "member-machine"])]
+
+
+def capture_publications(monkeypatch, component):
+    published = []
+
+    class Publication:
+        def __init__(self, topic):
+            self.topic = topic
+
+        def args(self, *args):
+            published.append((self.topic, list(args)))
+            return self
+
+        def options(self, **_):
+            return self
+
+        async def execute(self):
+            return None
+
+    monkeypatch.setattr(component, "_session", SimpleNamespace(publish=Publication))
+    return published
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_role", ["admin", "member"])
+async def test_changing_a_role_tells_the_desktop(monkeypatch, new_role):
+    from deskconn import models, schemas
+
+    owner = SimpleNamespace(id=1, email="owner@example.com")
+    access = SimpleNamespace(id=2, role=models.DesktopAccessRole.admin, desktop_id=3, user_id=4)
+
+    async def update(_db, db_access, role):
+        db_access.role = role
+        return db_access
+
+    monkeypatch.setattr(desktop.user_backend, "get_user_by_email", AsyncMock(return_value=owner))
+    monkeypatch.setattr(desktop.desktop_backend, "get_user_access_by_id", AsyncMock(return_value=access))
+    monkeypatch.setattr(
+        desktop.desktop_backend,
+        "get_desktop_by_id",
+        AsyncMock(return_value=SimpleNamespace(user_id=1, authid="machine-1")),
+    )
+    monkeypatch.setattr(desktop.desktop_backend, "update_user_access_role", update)
+    authids = AsyncMock(return_value=["member@example.com", "member-machine"])
+    monkeypatch.setattr(desktop.desktop_backend, "access_authids", authids)
+    published = capture_publications(monkeypatch, desktop.component)
+
+    rs = schemas.DesktopAccessRoleUpdate(access_id="6f1c1b52-8c1e-4a8e-9a55-5d1c2a1b3c4d", role=new_role)
+    handler = desktop.component.procedures["com.deskconn.desktop.access.user.update"]
+    assert await handler(rs, SimpleNamespace(authid="owner@example.com"), db=object()) is access
+    if new_role == "admin":
+        assert published == [], "an unchanged role tells no one"
+    else:
+        authids.assert_awaited_once_with(ANY, 4)
+        topic = helpers.TOPIC_ACCESS_ROLE.format(machine_id="machine-1")
+        assert published == [(topic, ["member", "member@example.com", "member-machine"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing_role", [None, "admin", "member"])
+async def test_setting_a_role_tells_the_desktop_when_it_changes(monkeypatch, existing_role):
+    from deskconn import models, schemas
+
+    owner = SimpleNamespace(id="11111111-1111-4111-8111-111111111111", email="owner@example.com")
+    user_id = "22222222-2222-4222-8222-222222222222"
+    existing = None if existing_role is None else SimpleNamespace(role=models.DesktopAccessRole(existing_role))
+
+    async def set_access(_db, _desktop_id, access_user_id, role):
+        if existing is not None:
+            existing.role = role
+        return SimpleNamespace(user_id=access_user_id, role=role)
+
+    monkeypatch.setattr(desktop.user_backend, "get_user_by_email", AsyncMock(return_value=owner))
+    monkeypatch.setattr(
+        desktop.desktop_backend,
+        "get_desktop_by_id",
+        AsyncMock(return_value=SimpleNamespace(user_id=owner.id, authid="machine-1")),
+    )
+    monkeypatch.setattr(
+        desktop.desktop_backend, "get_user_access_by_desktop_and_user", AsyncMock(return_value=existing)
+    )
+    monkeypatch.setattr(desktop.desktop_backend, "set_user_access", set_access)
+    monkeypatch.setattr(desktop.desktop_backend, "access_authids", AsyncMock(return_value=["member@example.com"]))
+    published = capture_publications(monkeypatch, desktop.component)
+
+    rs = schemas.DesktopUserAccessSet(desktop_id="33333333-3333-4333-8333-333333333333", user_id=user_id, role="member")
+    handler = desktop.component.procedures["com.deskconn.desktop.access.user.set"]
+    await handler(rs, SimpleNamespace(authid="owner@example.com"), db=object())
+    if existing_role == "admin":
+        topic = helpers.TOPIC_ACCESS_ROLE.format(machine_id="machine-1")
+        assert published == [(topic, ["member", "member@example.com"])]
+    else:
+        assert published == [], "new access, or an unchanged role, isn't a role change"
 
 
 @pytest.mark.asyncio
