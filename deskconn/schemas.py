@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 from datetime import datetime, timezone
 from dateutil.relativedelta import relativedelta
 
-from pydantic import BaseModel, ConfigDict, UUID4, PlainSerializer, StringConstraints, Field, EmailStr
+from pydantic import AfterValidator, BaseModel, ConfigDict, UUID4, PlainSerializer, StringConstraints, Field, EmailStr
 
 from deskconn import helpers, models
 
@@ -24,13 +25,28 @@ PublicKeyHex = Annotated[
 ]
 
 
+def check_password_strength(password: str) -> str:
+    """Enforces the apps' password rule: at least 8 characters, counted as the web app counts them
+    (in UTF-16 code units), a capital letter, and a symbol (anything but an ASCII letter or digit)."""
+    if (
+        len(password.encode("utf-16-le")) // 2 < 8
+        or not re.search(r"[A-Z]", password)
+        or not re.search(r"[^a-zA-Z0-9]", password)
+    ):
+        raise ValueError("password must be at least 8 characters, with a capital letter and a symbol")
+    return password
+
+
+Password = Annotated[str, AfterValidator(check_password_strength)]
+
+
 class User(BaseModel):
     email: str
     name: str
 
 
 class UserCreate(User):
-    password: str
+    password: Password
 
 
 class UserUpgrade(BaseModel):
@@ -54,12 +70,12 @@ class UserGet(User):
 
 class UserUpdate(BaseModel):
     name: str | None = None
-    password: str | None = None
+    password: Password | None = None
 
 
 class PasswordReset(BaseModel):
     email: str
-    password: str
+    password: Password
     code: str
 
 
