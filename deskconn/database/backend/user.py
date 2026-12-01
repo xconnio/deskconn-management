@@ -13,7 +13,7 @@ from deskconn.database.backend import desktop as desktop_backend
 
 async def create_user(db: AsyncSession, data: schemas.UserCreate) -> models.User:
     data.password, salt = helpers.hash_password_and_generate_salt(data.password)
-    db_user = models.User(**data.model_dump(), salt=salt)
+    db_user = models.User(**data.model_dump(), salt=salt, password_iterations=helpers.ITERATIONS)
 
     await generate_and_save_otp(db, db_user, helpers.OTP_PURPOSE_VERIFY)
 
@@ -28,6 +28,7 @@ async def update_user(db: AsyncSession, db_user: models.User, data: dict[str, An
     for field, value in data.items():
         if field == "password":
             db_user.password, db_user.salt = helpers.hash_password_and_generate_salt(value)
+            db_user.password_iterations = helpers.ITERATIONS
             continue
 
         if hasattr(db_user, field):
@@ -144,6 +145,7 @@ async def increment_otp_verify_attempts(db: AsyncSession, db_user: models.User) 
 
 async def reset_password(db: AsyncSession, db_user: models.User, new_password: str) -> models.User:
     db_user.password, db_user.salt = helpers.hash_password_and_generate_salt(new_password)
+    db_user.password_iterations = helpers.ITERATIONS
     await db.commit()
 
     return db_user

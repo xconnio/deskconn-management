@@ -60,6 +60,10 @@ class User(Base):
     otp_window_started_at = mapped_column(DateTime(timezone=True), server_default=func.now())
     otp_verify_attempts = mapped_column(Integer, server_default="0")
     is_verified = mapped_column(Boolean, default=False)
+    # The PBKDF2 iterations password was derived with (see helpers.ITERATIONS).
+    password_iterations = mapped_column(
+        Integer, nullable=False, default=helpers.ITERATIONS, server_default=str(helpers.LEGACY_ITERATIONS)
+    )
 
     created_at = mapped_column(DateTime(timezone=True), default=helpers.utcnow)
 

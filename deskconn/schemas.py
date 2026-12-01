@@ -69,7 +69,7 @@ class CRAUser(UserGet):
     salt: str
     password: str
     authrole: str = helpers.ROLE_CRA_USER
-    iterations: int = helpers.ITERATIONS
+    iterations: int = Field(validation_alias="password_iterations")
     key_length: int = helpers.KEY_LENGTH
 
 
