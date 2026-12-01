@@ -619,3 +619,63 @@ async def test_cli_login_answer_restarts_the_expiry(answer):
 
     [stmt] = statements
     assert stmt.compile().params["expires_at"] > helpers.utcnow()
+
+
+@pytest.mark.parametrize(
+    "password",
+    [
+        "Password1!",
+        "ABCDEFG!",  # the web app needs no lowercase letter or digit
+        "Abcdef1!",  # the mobile app's stricter rule
+        "Paßwort!",  # a non-ASCII letter counts as a symbol, as in the web app
+        "A!\U0001f600\U0001f600\U0001f600",  # 8 characters as the web app counts them
+    ],
+)
+def test_passwords_the_apps_accept_are_accepted(password):
+    from deskconn import schemas
+
+    assert schemas.check_password_strength(password) == password
+
+
+@pytest.mark.parametrize("password", ["", "Abc!e1", "Abcde1!", "password1!", "Password1", "PASSWORD12"])
+def test_weak_passwords_are_refused(password):
+    from pydantic import ValidationError
+    from deskconn import schemas
+
+    with pytest.raises(ValidationError):
+        schemas.UserCreate(email="a@example.com", name="A", password=password)
+    with pytest.raises(ValidationError):
+        schemas.UserUpdate(password=password)
+    with pytest.raises(ValidationError):
+        schemas.PasswordReset(email="a@example.com", password=password, code="123456")
+    assert schemas.UserUpdate(name="A").password is None, "an update may leave the password alone"
+
+
+@pytest.mark.asyncio
+async def test_account_create_refuses_a_weak_password_before_the_database(monkeypatch):
+    from deskconn.api import user
+
+    @asynccontextmanager
+    async def dependency():
+        yield object()
+
+    uri = "com.deskconn.account.create"
+    handler = user.component.procedures[uri]
+    monkeypatch.setattr(inspect.signature(handler).parameters["db"].default, "dependency", dependency)
+    lookup = AsyncMock(return_value=None)
+    create = AsyncMock(
+        return_value=SimpleNamespace(id="6f1c1b52-8c1e-4a8e-9a55-5d1c2a1b3c4d", email="a@x.io", name="A")
+    )
+    monkeypatch.setattr(user.user_backend, "get_user_by_email", lookup)
+    monkeypatch.setattr(user.user_backend, "create_user", create)
+    session = RegistrationSession()
+    await register_async(session, uri, handler)
+
+    with pytest.raises(ApplicationError) as error:
+        await session.handlers[uri](Invocation(["a@x.io", "A", "password"], {}, {}))
+    assert error.value.uri == "wamp.error.invalid_argument"
+    lookup.assert_not_awaited()
+    create.assert_not_awaited()
+
+    await session.handlers[uri](Invocation(["a@x.io", "A", "Password1!"], {}, {}))
+    create.assert_awaited_once()
