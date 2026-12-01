@@ -273,7 +273,13 @@ async def set_user_access(
     if rs.user_id == db_user.id:
         raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Cannot change the owner's role")
 
-    return await desktop_backend.set_user_access(db, rs.desktop_id, rs.user_id, rs.role)
+    existing = await desktop_backend.get_user_access_by_desktop_and_user(db, rs.desktop_id, rs.user_id)
+    previous_role = existing.role if existing else None
+    db_access = await desktop_backend.set_user_access(db, rs.desktop_id, rs.user_id, rs.role)
+    if previous_role is not None and previous_role != rs.role:
+        await publish_role_changed(db, db_desktop.authid, db_access.user_id, rs.role)
+
+    return db_access
 
 
 @component.register("com.deskconn.desktop.access.user.update", response_model=schemas.DesktopUserAccessGet)
@@ -295,7 +301,24 @@ async def update_user_access_role(
     if db_access.role == models.DesktopAccessRole.owner:
         raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Cannot change the owner's role")
 
-    return await desktop_backend.update_user_access_role(db, db_access, rs.role)
+    previous_role = db_access.role
+    db_access = await desktop_backend.update_user_access_role(db, db_access, rs.role)
+    if previous_role != rs.role:
+        await publish_role_changed(db, db_desktop.authid, db_access.user_id, rs.role)
+
+    return db_access
+
+
+async def publish_role_changed(db: AsyncSession, machine_id: str, user_id: uuid.UUID, role: models.DesktopAccessRole):
+    """Tells the desktop a user's role on it changed, for it to apply the role to the user and their
+    desktops, and to end what they have open with the old one."""
+    authids = await desktop_backend.access_authids(db, user_id)
+    await (
+        component.session.publish(helpers.TOPIC_ACCESS_ROLE.format(machine_id=machine_id))
+        .args(role.value, *authids)
+        .options(acknowledge=True)
+        .execute()
+    )
 
 
 @component.register("com.deskconn.desktop.access.user.revoke")
