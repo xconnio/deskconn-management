@@ -101,6 +101,12 @@ class DeviceGet(DeviceCreate):
     id: UUIDStr
 
 
+class DesktopNotify(BaseModel):
+    target: str
+    title: str = Field(default="Deskconn", max_length=200)
+    body: str = Field(default="", max_length=2000)
+
+
 class DesktopCreate(BaseModel):
     authid: str
     public_key: PublicKeyHex
