@@ -25,9 +25,66 @@ def test_password_hash_preserves_existing_credentials():
     password = "test-password"
     salt = "test-salt"
     expected = base64.b64encode(hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 1000, 32)).decode()
-    assert helpers.hash_password(password, salt) == expected
-    assert helpers.verify_password(password, salt, expected)
-    assert not helpers.verify_password("incorrect", salt, expected)
+    assert helpers.hash_password(password, salt, helpers.LEGACY_ITERATIONS) == expected
+    assert helpers.verify_password(password, salt, expected, helpers.LEGACY_ITERATIONS)
+    assert not helpers.verify_password("incorrect", salt, expected, helpers.LEGACY_ITERATIONS)
+
+
+def test_new_passwords_are_derived_with_more_iterations():
+    password, salt = "test-password", "test-salt"
+    expected = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), helpers.ITERATIONS, 32)
+    assert helpers.ITERATIONS >= 600_000
+    assert helpers.hash_password(password, salt) == base64.b64encode(expected).decode()
+
+
+@pytest.mark.parametrize("iterations", [1000, 600_000])
+def test_cra_verify_tells_the_router_each_users_iterations(iterations):
+    from deskconn import schemas
+
+    user = SimpleNamespace(
+        id="6f1c1b52-8c1e-4a8e-9a55-5d1c2a1b3c4d",
+        email="a@example.com",
+        name="A",
+        salt="s",
+        password="p",
+        password_iterations=iterations,
+    )
+    response = schemas.CRAUser.model_validate(user).model_dump()
+    assert response["iterations"] == iterations
+    assert response["key_length"] == helpers.KEY_LENGTH
+
+
+@pytest.mark.asyncio
+async def test_setting_a_password_records_its_iterations(monkeypatch):
+    from deskconn import models, schemas
+    from deskconn.database.backend import user as backend
+
+    class Session:
+        def add(self, _):
+            pass
+
+        async def commit(self):
+            pass
+
+        async def refresh(self, _):
+            pass
+
+    monkeypatch.setattr(backend, "generate_and_save_otp", AsyncMock())
+    created = await backend.create_user(
+        Session(), schemas.UserCreate(email="a@example.com", name="A", password="Password1!")
+    )
+    assert created.password_iterations == helpers.ITERATIONS
+    assert helpers.verify_password("Password1!", created.salt, created.password, created.password_iterations)
+
+    old = models.User(email="b@example.com", name="B", password="x", salt="y", password_iterations=1000)
+    await backend.update_user(Session(), old, {"password": "Changed1!"})
+    assert old.password_iterations == helpers.ITERATIONS
+    assert helpers.verify_password("Changed1!", old.salt, old.password, old.password_iterations)
+
+    old.password_iterations = 1000
+    await backend.reset_password(Session(), old, "Reset1!!")
+    assert old.password_iterations == helpers.ITERATIONS
+    assert helpers.verify_password("Reset1!!", old.salt, old.password, old.password_iterations)
 
 
 class RegistrationSession:

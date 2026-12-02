@@ -16,7 +16,11 @@ from deskconn import uris
 
 load_dotenv()
 
-ITERATIONS = 1000
+# PBKDF2 iterations for passwords set from now on. Each user's are stored with their password
+# (User.password_iterations), as clients derive the key with them on each password login; those
+# set before have LEGACY_ITERATIONS until they're changed.
+ITERATIONS = 600_000
+LEGACY_ITERATIONS = 1000
 KEY_LENGTH = 32
 
 # A user's role on the system realm (com.deskconn), by how they authenticated. On a
@@ -71,12 +75,12 @@ def hash_password_and_generate_salt(password: str) -> Tuple[str, str]:
     return hash_password(password, salt), salt
 
 
-def hash_password(password: str, salt: str) -> str:
-    return protocol_call("cra_derive", salt, password, ITERATIONS, KEY_LENGTH).decode()
+def hash_password(password: str, salt: str, iterations: int = ITERATIONS) -> str:
+    return protocol_call("cra_derive", salt, password, iterations, KEY_LENGTH).decode()
 
 
-def verify_password(password: str, salt: str, hashed_password: str) -> bool:
-    return hash_password(password, salt) == hashed_password
+def verify_password(password: str, salt: str, hashed_password: str, iterations: int = ITERATIONS) -> bool:
+    return hash_password(password, salt, iterations) == hashed_password
 
 
 def generate_salt(length: int = 16) -> str:
