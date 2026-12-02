@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from xconn import Component
 from xconn.exception import ApplicationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +15,7 @@ component = Component()
 
 
 @component.register("com.deskconn.account.create", response_model=schemas.UserGet)
-async def create(rs: schemas.UserCreate, db: AsyncSession = Depends(get_database)):
+async def create(rs: schemas.UserCreate, db: Annotated[AsyncSession, Depends(get_database)]):
     if await user_backend.get_user_by_email(db, rs.email) is not None:
         raise ApplicationError(uris.ERROR_USER_EXISTS, f"User with email '{rs.email}' already exists")
 
@@ -21,7 +23,7 @@ async def create(rs: schemas.UserCreate, db: AsyncSession = Depends(get_database
 
 
 @component.register("com.deskconn.account.get", response_model=schemas.UserGet)
-async def get(details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def get(details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -30,7 +32,7 @@ async def get(details: CallDetails, db: AsyncSession = Depends(get_database)):
 
 
 @component.register("com.deskconn.account.update", response_model=schemas.UserGet)
-async def update(rs: schemas.UserUpdate, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def update(rs: schemas.UserUpdate, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -43,7 +45,7 @@ async def update(rs: schemas.UserUpdate, details: CallDetails, db: AsyncSession 
 
 
 @component.register("com.deskconn.account.delete")
-async def delete(details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def delete(details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -59,12 +61,11 @@ async def delete(details: CallDetails, db: AsyncSession = Depends(get_database))
             component.session.publish(helpers.TOPIC_KEY_REMOVE.format(machine_id=desktop.authid))
             .args(authorized_keys)
             .options(acknowledge=True)
-            .execute()
         )
 
 
 @component.register("com.deskconn.account.verify", response_model=schemas.PrincipalGet)
-async def account_verification(rs: schemas.UserVerify, db: AsyncSession = Depends(get_database)):
+async def account_verification(rs: schemas.UserVerify, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, rs.email, for_update=True)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with email '{rs.email}' not found")
@@ -82,7 +83,7 @@ async def account_verification(rs: schemas.UserVerify, db: AsyncSession = Depend
 
 
 @component.register("com.deskconn.account.otp.resend")
-async def otp_resend(email: str, db: AsyncSession = Depends(get_database)):
+async def otp_resend(email: str, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, email, for_update=True)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with email '{email}' not found")
@@ -91,7 +92,7 @@ async def otp_resend(email: str, db: AsyncSession = Depends(get_database)):
 
 
 @component.register("com.deskconn.account.password.forget")
-async def forget_password(email: str, db: AsyncSession = Depends(get_database)):
+async def forget_password(email: str, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, email, for_update=True)
     if db_user is None:
         return None
@@ -100,7 +101,7 @@ async def forget_password(email: str, db: AsyncSession = Depends(get_database)):
 
 
 @component.register("com.deskconn.account.password.reset")
-async def reset_password(rs: schemas.PasswordReset, db: AsyncSession = Depends(get_database)):
+async def reset_password(rs: schemas.PasswordReset, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, rs.email, for_update=True)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with email '{rs.email}' not found")

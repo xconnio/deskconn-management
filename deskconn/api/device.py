@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from xconn import Component
 from xconn.exception import ApplicationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +15,7 @@ component = Component()
 
 
 @component.register("com.deskconn.device.create", response_model=schemas.DeviceGet)
-async def create(rs: schemas.DeviceCreate, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def create(rs: schemas.DeviceCreate, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -33,14 +35,13 @@ async def create(rs: schemas.DeviceCreate, details: CallDetails, db: AsyncSessio
             component.session.publish(helpers.TOPIC_KEY_ADD.format(machine_id=desktop_authid))
             .args(db_user.email, device.public_key, authrole)
             .options(acknowledge=True)
-            .execute()
         )
 
     return device
 
 
 @component.register("com.deskconn.device.key.list", response_model=schemas.DeviceGet)
-async def list_public_keys(details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def list_public_keys(details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -49,7 +50,7 @@ async def list_public_keys(details: CallDetails, db: AsyncSession = Depends(get_
 
 
 @component.register("com.deskconn.device.list", response_model=schemas.DeviceGet)
-async def list_devices(details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def list_devices(details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -58,7 +59,7 @@ async def list_devices(details: CallDetails, db: AsyncSession = Depends(get_data
 
 
 @component.register("com.deskconn.device.delete")
-async def delete(device_id: str, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def delete(device_id: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -72,5 +73,4 @@ async def delete(device_id: str, details: CallDetails, db: AsyncSession = Depend
             component.session.publish(helpers.TOPIC_KEY_REMOVE.format(machine_id=desktop.authid))
             .args({db_user.email: [public_key]})
             .options(acknowledge=True)
-            .execute()
         )

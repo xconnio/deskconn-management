@@ -1,3 +1,5 @@
+from typing import Annotated
+
 import uuid
 
 from xconn import Component
@@ -19,12 +21,12 @@ ROUTER_AUTHROLE = "xconnio:deskconn:router"
 
 
 @component.register("com.deskconn.realm.list", allowed_roles=[ROUTER_AUTHROLE])
-async def list_realms(db: AsyncSession = Depends(get_database)) -> Result:
+async def list_realms(db: Annotated[AsyncSession, Depends(get_database)]) -> Result:
     return Result(args=[await desktop_backend.list_desktop_realms(db)])
 
 
 @component.register("com.deskconn.desktop.attach", response_model=schemas.DesktopGet)
-async def attach(rs: schemas.DesktopCreate, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def attach(rs: schemas.DesktopCreate, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -54,14 +56,15 @@ async def attach(rs: schemas.DesktopCreate, details: CallDetails, db: AsyncSessi
             component.session.publish(helpers.TOPIC_KEY_ADD.format(machine_id=desktop_authid))
             .args(desktop.authid, desktop.public_key, authrole)
             .options(acknowledge=True)
-            .execute()
         )
 
     return desktop
 
 
 @component.register("com.deskconn.desktop.list", response_model=schemas.DesktopWithRoleGet)
-async def list_desktops(rs: schemas.DesktopList, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def list_desktops(
+    rs: schemas.DesktopList, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
+):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -70,7 +73,7 @@ async def list_desktops(rs: schemas.DesktopList, details: CallDetails, db: Async
 
 
 @component.register("com.deskconn.desktop.update", response_model=schemas.DesktopGet)
-async def update(rs: schemas.DesktopUpdate, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def update(rs: schemas.DesktopUpdate, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -88,7 +91,7 @@ async def update(rs: schemas.DesktopUpdate, details: CallDetails, db: AsyncSessi
 
 
 @component.register("com.deskconn.desktop.detach")
-async def detach(rs: schemas.DesktopDetach, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def detach(rs: schemas.DesktopDetach, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -110,10 +113,8 @@ async def detach(rs: schemas.DesktopDetach, details: CallDetails, db: AsyncSessi
 
     await desktop_backend.delete_desktop(db, db_desktop)
 
-    await (
-        component.session.publish(helpers.TOPIC_DESKTOP_DETACH.format(machine_id=db_desktop.authid))
-        .options(acknowledge=True)
-        .execute()
+    await component.session.publish(helpers.TOPIC_DESKTOP_DETACH.format(machine_id=db_desktop.authid)).options(
+        acknowledge=True
     )
 
     await helpers.call_cloud_router_rpc(
@@ -127,13 +128,12 @@ async def detach(rs: schemas.DesktopDetach, details: CallDetails, db: AsyncSessi
             component.session.publish(helpers.TOPIC_KEY_REMOVE.format(machine_id=desktop.authid))
             .args({db_desktop.authid: [db_desktop.public_key]})
             .options(acknowledge=True)
-            .execute()
         )
 
 
 @component.register("com.deskconn.desktop.invitation.user.create", response_model=schemas.DesktopInviteGet)
 async def invite_user(
-    rs: schemas.DesktopUserInviteCreate, details: CallDetails, db: AsyncSession = Depends(get_database)
+    rs: schemas.DesktopUserInviteCreate, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
 ):
     inviter = await user_backend.get_user_by_email(db, details.authid)
     if inviter is None:
@@ -173,7 +173,7 @@ async def invite_user(
 
 
 @component.register("com.deskconn.desktop.invitation.inbox.list", response_model=schemas.DesktopInviteInboxGet)
-async def list_inbox_invitations(details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def list_inbox_invitations(details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -182,7 +182,7 @@ async def list_inbox_invitations(details: CallDetails, db: AsyncSession = Depend
 
 
 @component.register("com.deskconn.desktop.invitation.outbox.list", response_model=schemas.DesktopInviteOutboxGet)
-async def list_outbox_invitations(details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def list_outbox_invitations(details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -192,7 +192,7 @@ async def list_outbox_invitations(details: CallDetails, db: AsyncSession = Depen
 
 @component.register("com.deskconn.desktop.invitation.user.cancel")
 async def cancel_desktop_invitation(
-    rs: schemas.InviteCancel, details: CallDetails, db: AsyncSession = Depends(get_database)
+    rs: schemas.InviteCancel, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
 ):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
@@ -213,7 +213,7 @@ async def cancel_desktop_invitation(
 
 @component.register("com.deskconn.desktop.access.user.me", response_model=schemas.DesktopUserAccessGet)
 async def get_my_access(
-    rs: schemas.DesktopAccessListRequest, details: CallDetails, db: AsyncSession = Depends(get_database)
+    rs: schemas.DesktopAccessListRequest, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
 ):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
@@ -232,7 +232,7 @@ async def get_my_access(
 
 @component.register("com.deskconn.desktop.invitation.respond")
 async def respond_invitation(
-    rs: schemas.DesktopInviteRespond, details: CallDetails, db: AsyncSession = Depends(get_database)
+    rs: schemas.DesktopInviteRespond, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
 ):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
@@ -257,7 +257,7 @@ async def respond_invitation(
 
 @component.register("com.deskconn.desktop.access.user.set", response_model=schemas.DesktopUserAccessGet)
 async def set_user_access(
-    rs: schemas.DesktopUserAccessSet, details: CallDetails, db: AsyncSession = Depends(get_database)
+    rs: schemas.DesktopUserAccessSet, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
 ):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
@@ -284,7 +284,7 @@ async def set_user_access(
 
 @component.register("com.deskconn.desktop.access.user.update", response_model=schemas.DesktopUserAccessGet)
 async def update_user_access_role(
-    rs: schemas.DesktopAccessRoleUpdate, details: CallDetails, db: AsyncSession = Depends(get_database)
+    rs: schemas.DesktopAccessRoleUpdate, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
 ):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
@@ -317,13 +317,12 @@ async def publish_role_changed(db: AsyncSession, machine_id: str, user_id: uuid.
         component.session.publish(helpers.TOPIC_ACCESS_ROLE.format(machine_id=machine_id))
         .args(role.value, *authids)
         .options(acknowledge=True)
-        .execute()
     )
 
 
 @component.register("com.deskconn.desktop.access.user.revoke")
 async def revoke_user_access(
-    rs: schemas.DesktopAccessRevoke, details: CallDetails, db: AsyncSession = Depends(get_database)
+    rs: schemas.DesktopAccessRevoke, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
 ):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
@@ -347,13 +346,12 @@ async def revoke_user_access(
         component.session.publish(helpers.TOPIC_ACCESS_REVOKE.format(machine_id=db_desktop.authid))
         .args(*authids)
         .options(acknowledge=True)
-        .execute()
     )
 
 
 @component.register("com.deskconn.desktop.access.user.list", response_model=schemas.DesktopUserAccessDetailGet)
 async def list_user_accesses(
-    rs: schemas.DesktopAccessListRequest, details: CallDetails, db: AsyncSession = Depends(get_database)
+    rs: schemas.DesktopAccessListRequest, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
 ):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
@@ -376,7 +374,7 @@ async def list_user_accesses(
 
 
 @component.register("com.deskconn.desktop.access.key.list")
-async def access_keys(details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def access_keys(details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_desktop = await desktop_backend.get_desktop_by_authid(db, details.authid)
     if db_desktop is None:
         raise ApplicationError(uris.ERROR_DESKTOP_NOT_FOUND, f"Desktop with authid '{details.authid}' not found")
@@ -390,7 +388,7 @@ async def access_keys(details: CallDetails, db: AsyncSession = Depends(get_datab
 
 
 @component.register("com.deskconn.desktop.notify")
-async def notify(rs: schemas.DesktopNotify, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def notify(rs: schemas.DesktopNotify, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     """Sends a notification to a desktop the user has access to."""
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:

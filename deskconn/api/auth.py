@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from xconn import Component
 from xconn.exception import ApplicationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +18,7 @@ component = Component()
 
 
 @component.register("com.deskconn.account.cra.verify", response_model=schemas.CRAUser)
-async def verify_cra(authid: str, realm: str, db: AsyncSession = Depends(get_database)):
+async def verify_cra(authid: str, realm: str, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{authid}' not found")
@@ -30,7 +32,7 @@ async def verify_cra(authid: str, realm: str, db: AsyncSession = Depends(get_dat
 
 
 @component.register("com.deskconn.account.login")
-async def login(email: str, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def login(email: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     ensure_login_email_matches_caller(details, email)
     db_user = await user_backend.get_user_by_email(db, email, for_update=True)
     if db_user is None:
@@ -43,7 +45,9 @@ async def login(email: str, details: CallDetails, db: AsyncSession = Depends(get
 
 
 @component.register("com.deskconn.account.login.verify", response_model=schemas.PrincipalGet)
-async def verify_login(rs: schemas.UserVerify, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def verify_login(
+    rs: schemas.UserVerify, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
+):
     ensure_login_email_matches_caller(details, rs.email)
     db_user = await user_backend.get_user_by_email(db, rs.email, for_update=True)
     if db_user is None:
@@ -55,7 +59,9 @@ async def verify_login(rs: schemas.UserVerify, details: CallDetails, db: AsyncSe
 
 
 @component.register("com.deskconn.account.cryptosign.verify")
-async def verify_cryptosign(authid: str, public_key: str, realm: str, db: AsyncSession = Depends(get_database)):
+async def verify_cryptosign(
+    authid: str, public_key: str, realm: str, db: Annotated[AsyncSession, Depends(get_database)]
+):
     db_user = await user_backend.get_user_by_email(db, authid)
     if db_user is not None:
         if not db_user.is_verified:
@@ -91,7 +97,7 @@ async def verify_cryptosign(authid: str, public_key: str, realm: str, db: AsyncS
 
 
 @component.register("com.deskconn.desktop.access")
-async def desktop_access(authid: str, desktop_authid: str, db: AsyncSession = Depends(get_database)):
+async def desktop_access(authid: str, desktop_authid: str, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{authid}' not found")
@@ -141,7 +147,9 @@ async def desktop_access_role(db: AsyncSession, realm: str, user: models.User) -
 
 
 @component.register("com.deskconn.account.login.cli.start", response_model=schemas.CLILoginStartGet)
-async def start_cli_login(rs: schemas.CLILoginStart, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def start_cli_login(
+    rs: schemas.CLILoginStart, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
+):
     # Approving would fail on it: fail now rather than leave the login pending until it expires.
     if await principal_backend.principal_exists_by_public_key(db, rs.public_key):
         raise ApplicationError(uris.ERROR_PRINCIPAL_EXISTS, "This key is already registered")
@@ -182,7 +190,7 @@ async def verified_user(db: AsyncSession, authid: str) -> models.User:
 
 
 @component.register("com.deskconn.account.login.cli.get", response_model=schemas.CLILoginGet)
-async def get_cli_login(user_code: str, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def get_cli_login(user_code: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     await verified_user(db, details.authid)
     db_login = await cli_login_backend.get_pending_cli_login_by_user_code(db, user_code)
     if db_login is None:
@@ -192,7 +200,7 @@ async def get_cli_login(user_code: str, details: CallDetails, db: AsyncSession =
 
 
 @component.register("com.deskconn.account.login.cli.approve")
-async def approve_cli_login(user_code: str, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def approve_cli_login(user_code: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await verified_user(db, details.authid)
 
     # Locked until the commit in create_and_notify_principal, which commits the approval and
@@ -207,7 +215,7 @@ async def approve_cli_login(user_code: str, details: CallDetails, db: AsyncSessi
 
 
 @component.register("com.deskconn.account.login.cli.deny")
-async def deny_cli_login(user_code: str, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def deny_cli_login(user_code: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     await verified_user(db, details.authid)
     db_login = await cli_login_backend.get_pending_cli_login_by_user_code(db, user_code, for_update=True)
     if db_login is None:
@@ -217,7 +225,7 @@ async def deny_cli_login(user_code: str, details: CallDetails, db: AsyncSession 
 
 
 @component.register("com.deskconn.account.login.cli.poll", response_model=schemas.CLILoginPoll)
-async def poll_cli_login(device_code: str, db: AsyncSession = Depends(get_database)):
+async def poll_cli_login(device_code: str, db: Annotated[AsyncSession, Depends(get_database)]):
     db_login = await cli_login_backend.get_cli_login_by_device_code(db, device_code)
     # start_cli_login deletes expired logins, so one left here just answers expired.
     if db_login is None or helpers.utcnow() >= db_login.expires_at:

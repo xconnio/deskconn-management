@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from xconn import Component
 from xconn.exception import ApplicationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,14 +31,13 @@ async def create_and_notify_principal(
             component.session.publish(helpers.TOPIC_KEY_ADD.format(machine_id=desktop_authid))
             .args(db_user.email, principal.public_key, authrole, int(principal.expires_at.timestamp()))
             .options(acknowledge=True)
-            .execute()
         )
 
     return principal
 
 
 @component.register("com.deskconn.account.principal.list", response_model=schemas.PrincipalGet)
-async def list_principal(details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def list_principal(details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -45,7 +46,7 @@ async def list_principal(details: CallDetails, db: AsyncSession = Depends(get_da
 
 
 @component.register("com.deskconn.account.principal.rotate", response_model=schemas.PrincipalGet)
-async def rotate(rs: schemas.PrincipalRotate, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def rotate(rs: schemas.PrincipalRotate, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -69,14 +70,13 @@ async def rotate(rs: schemas.PrincipalRotate, details: CallDetails, db: AsyncSes
             component.session.publish(helpers.TOPIC_KEY_REMOVE.format(machine_id=desktop.authid))
             .args({db_user.email: [rs.old_public_key]})
             .options(acknowledge=True)
-            .execute()
         )
 
     return new_principal
 
 
 @component.register("com.deskconn.account.principal.delete")
-async def delete(rs: schemas.PrincipalCreate, details: CallDetails, db: AsyncSession = Depends(get_database)):
+async def delete(rs: schemas.PrincipalCreate, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
@@ -90,5 +90,4 @@ async def delete(rs: schemas.PrincipalCreate, details: CallDetails, db: AsyncSes
             component.session.publish(helpers.TOPIC_KEY_REMOVE.format(machine_id=desktop.authid))
             .args({db_user.email: [rs.public_key]})
             .options(acknowledge=True)
-            .execute()
         )
