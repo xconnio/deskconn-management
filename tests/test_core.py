@@ -736,3 +736,138 @@ async def test_account_create_refuses_a_weak_password_before_the_database(monkey
 
     await session.handlers[uri](Invocation(["a@x.io", "A", "Password1!"], {}, {}))
     create.assert_awaited_once()
+
+
+class NotifyCall:
+    """A desktop's notify call: it shows it unless outcome says otherwise."""
+
+    def __init__(self, calls, uri, outcome=None):
+        self.calls, self.uri, self.outcome = calls, uri, outcome
+
+    def args(self, *args):
+        self._args = list(args)
+        return self
+
+    def kwargs(self, **kwargs):
+        self._kwargs = kwargs
+        return self
+
+    async def execute(self):
+        self.calls.append((self.uri, self._args, self._kwargs))
+        if self.outcome is not None:
+            raise self.outcome
+
+
+def desktop_notify_session(outcome=None):
+    calls = []
+    return calls, SimpleNamespace(call=lambda uri: NotifyCall(calls, uri, outcome))
+
+
+@pytest.mark.asyncio
+async def test_desktop_notify_calls_the_desktop():
+    calls, session = desktop_notify_session()
+
+    error = await helpers.call_desktop_notify(session, "laptop", "Claude", "Task done", "user@example.com")
+
+    assert error is None
+    assert calls == [
+        (
+            "com.deskconn.desktop.laptop.notify",
+            ["Claude", "Task done"],
+            {"data": {"sender": "user@example.com"}},
+        )
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome, reason",
+    [
+        (ApplicationError(uris.ERROR_NO_SUCH_PROCEDURE), "offline"),
+        # only the desktop's error URI, not its details
+        (ApplicationError("x.error.denied", "/home/someone/.config: permission denied"), "x.error.denied"),
+        (RuntimeError("bridge closed"), "error"),
+        (TimeoutError("socket"), "error"),
+    ],
+)
+async def test_desktop_notify_says_why_the_desktop_was_not_reached(outcome, reason):
+    _, session = desktop_notify_session(outcome)
+
+    assert await helpers.call_desktop_notify(session, "laptop", "t", "b", "user@example.com") == reason
+
+
+NOTIFY_CALLER = SimpleNamespace(authid="user@example.com")
+LAPTOP = SimpleNamespace(id=10, authid="laptop", name="Laptop")
+# someone else's desktop the user was invited to, as a member or admin
+SHARED = SimpleNamespace(id=12, authid="shared", name="Shared")
+SOMEONE_ELSES = SimpleNamespace(id=13, authid="theirs", name="Theirs")
+
+
+def desktop_notify_handler(monkeypatch, call_error=None):
+    user = SimpleNamespace(id=1, email=NOTIFY_CALLER.authid)
+    desktops = {d.authid: d for d in [LAPTOP, SHARED, SOMEONE_ELSES]}
+    # the user's access rows: as owner, admin or member
+    access = {LAPTOP.id, SHARED.id}
+    monkeypatch.setattr(desktop.user_backend, "get_user_by_email", AsyncMock(return_value=user))
+    monkeypatch.setattr(
+        desktop.desktop_backend, "get_desktop_by_authid", AsyncMock(side_effect=lambda _, authid: desktops.get(authid))
+    )
+    monkeypatch.setattr(
+        desktop.desktop_backend,
+        "has_desktop_access",
+        AsyncMock(side_effect=lambda _, desktop_id, user_id: user_id == user.id and desktop_id in access),
+    )
+    call = AsyncMock(return_value=call_error)
+    monkeypatch.setattr(desktop.helpers, "call_desktop_notify", call)
+    monkeypatch.setattr(desktop.component, "_session", object())
+    return desktop.component.procedures["com.deskconn.desktop.notify"], call
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [LAPTOP, SHARED])
+async def test_desktop_notify_reaches_desktops_the_user_has_access_to(monkeypatch, target):
+    from deskconn import schemas
+
+    handler, call = desktop_notify_handler(monkeypatch)
+    rs = schemas.DesktopNotify(target=target.authid, title="Claude", body="Task done")
+
+    assert await handler(rs, NOTIFY_CALLER, db=object()) == {"id": target.authid, "name": target.name}
+    call.assert_awaited_once_with(ANY, target.authid, "Claude", "Task done", NOTIFY_CALLER.authid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target, uri",
+    [("missing", uris.ERROR_DESKTOP_NOT_FOUND), ("theirs", uris.ERROR_USER_NOT_AUTHORIZED)],
+)
+async def test_desktop_notify_only_reaches_desktops_the_user_has_access_to(monkeypatch, target, uri):
+    from deskconn import schemas
+
+    handler, call = desktop_notify_handler(monkeypatch)
+
+    with pytest.raises(ApplicationError) as error:
+        await handler(schemas.DesktopNotify(target=target, body="hi"), NOTIFY_CALLER, db=object())
+    assert error.value.uri == uri
+    call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_desktop_notify_fails_when_the_desktop_was_not_reached(monkeypatch):
+    from deskconn import schemas
+
+    handler, _ = desktop_notify_handler(monkeypatch, "offline")
+
+    with pytest.raises(ApplicationError) as error:
+        await handler(schemas.DesktopNotify(target="laptop", body="hi"), NOTIFY_CALLER, db=object())
+    assert error.value.uri == uris.ERROR_NOTIFICATION_FAILED
+    assert error.value.args == ("Machine 'Laptop' not reached: offline",)
+
+
+def test_desktop_notify_request_limits():
+    from deskconn import schemas
+
+    assert schemas.DesktopNotify(target="laptop", title="Build done").body == ""
+    with pytest.raises(ValueError):
+        schemas.DesktopNotify(target="laptop", title="t" * 201)
+    with pytest.raises(ValueError):
+        schemas.DesktopNotify(target="laptop", body="b" * 2001)

@@ -50,6 +50,9 @@ CLI_LOGIN_URL = os.getenv("DESKCONN_CLI_LOGIN_URL", "https://web.deskconn.com/cl
 
 CLOUD_REALM = "com.deskconn"
 TOPIC_DESKTOP_DETACH = "com.deskconn.desktop.{machine_id}.detach"
+# Registered by each desktop on the cloud realm: shows a notification, taking title and body,
+# and data as a kwarg.
+PROCEDURE_DESKTOP_NOTIFY = "com.deskconn.desktop.{machine_id}.notify"
 RPC_KILL_SESSION = "wamp.session.kill_by_authid"
 TOPIC_KEY_ADD = "com.deskconn.desktop.{machine_id}.key.add"
 TOPIC_KEY_REMOVE = "com.deskconn.desktop.{machine_id}.key.remove"
@@ -195,3 +198,22 @@ async def call_cloud_router_rpc(session: AsyncSession, uri: str, args: list[Any]
         raise ApplicationError(uris.ERROR_INTERNAL_ERROR, f"{error_message}. Error is: {app_err.args}")
     except Exception as err:
         raise ApplicationError(uris.ERROR_INTERNAL_ERROR, str(err))
+
+
+async def call_desktop_notify(session: AsyncSession, machine_id: str, title: str, body: str, email: str) -> str | None:
+    """Shows a notification on the desktop, and returns why it wasn't reached, or None if it was."""
+    try:
+        await (
+            session.call(PROCEDURE_DESKTOP_NOTIFY.format(machine_id=machine_id))
+            .args(title, body)
+            .kwargs(data={"sender": email})
+            .execute()
+        )
+    except ApplicationError as app_err:
+        if app_err.uri == uris.ERROR_NO_SUCH_PROCEDURE:
+            return "offline"
+        # Just the URI: the details are the desktop's own.
+        return app_err.uri
+    except Exception:
+        return "error"
+    return None

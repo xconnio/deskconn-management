@@ -387,3 +387,26 @@ async def access_keys(details: CallDetails, db: AsyncSession = Depends(get_datab
         args=[await desktop_backend.get_desktop_access_public_keys(db, db_desktop.id)],
         kwargs={"access_complete": True},
     )
+
+
+@component.register("com.deskconn.desktop.notify")
+async def notify(rs: schemas.DesktopNotify, details: CallDetails, db: AsyncSession = Depends(get_database)):
+    """Sends a notification to a desktop the user has access to."""
+    db_user = await user_backend.get_user_by_email(db, details.authid)
+    if db_user is None:
+        raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
+
+    db_target = await desktop_backend.get_desktop_by_authid(db, rs.target)
+    if db_target is None:
+        raise ApplicationError(uris.ERROR_DESKTOP_NOT_FOUND, f"Desktop with authid '{rs.target}' not found")
+
+    if not await desktop_backend.has_desktop_access(db, db_target.id, db_user.id):
+        raise ApplicationError(
+            uris.ERROR_USER_NOT_AUTHORIZED, f"User with authid '{details.authid}' is not authorized to access desktop"
+        )
+
+    error = await helpers.call_desktop_notify(component.session, db_target.authid, rs.title, rs.body, db_user.email)
+    if error is not None:
+        raise ApplicationError(uris.ERROR_NOTIFICATION_FAILED, f"Machine '{db_target.name}' not reached: {error}")
+
+    return {"id": db_target.authid, "name": db_target.name}
