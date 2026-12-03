@@ -12,6 +12,7 @@ from deskconn.database.backend import device as device_backend
 from deskconn.database.backend import desktop as desktop_backend
 from deskconn.database.backend import principal as principal_backend
 from deskconn.database.backend import cli_login as cli_login_backend
+from deskconn.database.backend import share as share_backend
 from deskconn.api.principal import create_and_notify_principal
 
 component = Component()
@@ -74,11 +75,9 @@ async def verify_cryptosign(
                     uris.ERROR_NOT_FOUND, f"Device/Principal with public key '{public_key}' not found"
                 )
 
-        await validate_user_connect_to_desktop(db, authid, realm, db_user)
-
         authrole = helpers.ROLE_CRYPTOSIGN_USER
         if realm != helpers.CLOUD_REALM:
-            authrole = await desktop_access_role(db, realm, db_user)
+            authrole = await desktop_realm_role(db, authid, realm, db_user)
     else:
         db_desktop = await desktop_backend.get_desktop_by_public_key(db, authid, public_key)
         if db_desktop is None:
@@ -135,6 +134,23 @@ async def validate_user_connect_to_desktop(db: AsyncSession, authid: str, realm:
         raise ApplicationError(
             uris.ERROR_USER_NOT_AUTHORIZED, f"User with authid '{authid}' is not authorized to access desktop"
         )
+
+
+async def desktop_realm_role(db: AsyncSession, authid: str, realm: str, user: models.User) -> str:
+    """The user's role on a desktop realm, or share:guest for a share recipient."""
+    db_desktop = await desktop_backend.get_desktop_by_realm(db, realm)
+    if db_desktop is None:
+        raise ApplicationError(uris.ERROR_DEVICE_NOT_FOUND, f"Desktop with realm '{realm}' not found")
+
+    if await desktop_backend.has_desktop_access(db, db_desktop.id, user.id):
+        return await desktop_access_role(db, realm, user)
+
+    if await share_backend.can_open_desktop_share(db, db_desktop.id, user.email):
+        return helpers.ROLE_SHARE_GUEST
+
+    raise ApplicationError(
+        uris.ERROR_USER_NOT_AUTHORIZED, f"User with authid '{authid}' is not authorized to access desktop"
+    )
 
 
 async def desktop_access_role(db: AsyncSession, realm: str, user: models.User) -> str:

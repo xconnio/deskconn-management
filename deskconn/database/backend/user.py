@@ -9,6 +9,7 @@ from xconn.exception import ApplicationError
 from deskconn import models, schemas, helpers, uris
 from deskconn.database.backend import device as device_backend
 from deskconn.database.backend import desktop as desktop_backend
+from deskconn.database.backend import share as share_backend
 
 
 async def create_user(db: AsyncSession, data: schemas.UserCreate) -> models.User:
@@ -41,13 +42,17 @@ async def update_user(db: AsyncSession, db_user: models.User, data: dict[str, An
     return db_user
 
 
-async def delete_user(db: AsyncSession, db_user: models.User) -> None:
+async def delete_user(db: AsyncSession, db_user: models.User) -> list[tuple[str, str]]:
+    """Deletes the user. Returns the shares it stopped, as (share id, machine authid)."""
+    stopped = await share_backend.live_owned_shares(db, db_user.id)
     await desktop_backend.delete_user_desktop_access(db, db_user)
     await desktop_backend.delete_user_desktops(db, db_user)
     await device_backend.delete_user_devices(db, db_user)
+    stopped += await share_backend.forget_recipient(db, db_user.email)
 
     await db.delete(db_user)
     await db.commit()
+    return stopped
 
 
 async def get_user_by_email(db: AsyncSession, email: str, for_update: bool = False) -> models.User | None:
@@ -63,6 +68,9 @@ async def get_user_by_email(db: AsyncSession, email: str, for_update: bool = Fal
 
 async def verify_user(db: AsyncSession, db_user: models.User) -> None:
     db_user.is_verified = True
+    await db.flush()  # counted as verified by adopt_recipient
+    # A share may have been sent to Bob@Example.com before bob@example.com signed up.
+    await share_backend.adopt_recipient(db, db_user.email)
     await db.commit()
 
 
