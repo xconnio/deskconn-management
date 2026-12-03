@@ -54,14 +54,17 @@ async def delete(details: CallDetails, db: Annotated[AsyncSession, Depends(get_d
     db_desktops = await desktop_backend.get_user_desktops(db, db_user.id)
     authorized_keys = await user_backend.get_user_public_keys(db, db_user.id)
 
-    await user_backend.delete_user(db, db_user)
+    stopped_shares = await user_backend.delete_user(db, db_user)
 
-    for desktop in db_desktops:
-        await (
-            component.session.publish(helpers.TOPIC_KEY_REMOVE.format(machine_id=desktop.authid))
-            .args(authorized_keys)
-            .options(acknowledge=True)
-        )
+    # A machine that misses this drops the shares at its next sync.
+    await helpers.publish_to_machines(
+        component.session, helpers.TOPIC_KEY_REMOVE, [(desktop.authid, authorized_keys) for desktop in db_desktops]
+    )
+    await helpers.publish_to_machines(
+        component.session,
+        helpers.TOPIC_SHARE_REVOKE,
+        [(machine_id, share_id) for share_id, machine_id in stopped_shares],
+    )
 
 
 @component.register("com.deskconn.account.verify", response_model=schemas.PrincipalGet)

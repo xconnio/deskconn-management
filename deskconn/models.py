@@ -3,6 +3,7 @@ import uuid
 
 from sqlalchemy import (
     BigInteger,
+    Index,
     Enum,
     ForeignKey,
     Text,
@@ -14,12 +15,15 @@ from sqlalchemy import (
     MetaData,
     func,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import relationship, declarative_base, mapped_column
 
 from deskconn import helpers
 
 
 DESKCONN_SCHEMA = "deskconn"
+# deskconn-share's table, kept apart from the account's own.
+SHARE_SCHEMA = "share"
 
 metadata = MetaData(schema=DESKCONN_SCHEMA)
 Base = declarative_base(metadata=metadata)
@@ -36,6 +40,12 @@ class InvitationStatus(str, enum.Enum):
     accepted = "accepted"
     rejected = "rejected"
     expired = "expired"
+
+
+class ContentType(str, enum.Enum):
+    file = "file"
+    folder = "folder"
+    secret = "secret"
 
 
 class CLILoginStatus(str, enum.Enum):
@@ -215,3 +225,40 @@ class CLILogin(Base):
 
     user_id = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True)
     user = relationship("User", back_populates="cli_logins", passive_deletes=True)
+
+
+class Share(Base):
+    """A share of deskconn-share, which owns this table. The content stays on the desktop."""
+
+    __tablename__ = "shares"
+    __table_args__ = (
+        # Shares naming a recipient email are looked up by it.
+        Index("ix_shares_recipients", "recipients", postgresql_using="gin"),
+        {"schema": SHARE_SCHEMA},
+    )
+
+    # Random, chosen by the sharing client.
+    id = mapped_column(Text, primary_key=True)
+    content_type = mapped_column(Enum(ContentType, name="content_type", schema=SHARE_SCHEMA), nullable=False)
+    name = mapped_column(Text, nullable=False)
+    size = mapped_column(BigInteger)
+    # sha256 of the token in a public share's link. The link itself is never sent to us.
+    auth_token_hash = mapped_column(Text)
+    # Emails of the users the share is for, matched exactly. Empty: a public share.
+    recipients = mapped_column(ARRAY(Text), nullable=False, server_default="{}")
+    not_before = mapped_column(DateTime(timezone=True))
+    not_after = mapped_column(DateTime(timezone=True), nullable=False)
+    # None: unlimited.
+    max_downloads = mapped_column(Integer)
+    downloads = mapped_column(Integer, nullable=False, server_default="0")
+    # Bumped on each download and release: a download's number is never reused.
+    download_serial = mapped_column(Integer, nullable=False, server_default="0")
+    revoked_at = mapped_column(DateTime(timezone=True))
+    created_at = mapped_column(DateTime(timezone=True), nullable=False, default=helpers.utcnow)
+
+    owner_id = mapped_column(
+        UUID(as_uuid=True), ForeignKey(f"{DESKCONN_SCHEMA}.users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    desktop_id = mapped_column(
+        UUID(as_uuid=True), ForeignKey(f"{DESKCONN_SCHEMA}.desktops.id", ondelete="CASCADE"), nullable=False, index=True
+    )

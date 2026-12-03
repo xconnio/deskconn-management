@@ -1,3 +1,4 @@
+import logging
 import os
 import base64
 import secrets
@@ -16,6 +17,8 @@ from deskconn import uris
 
 load_dotenv()
 
+log = logging.getLogger(__name__)
+
 # PBKDF2 iterations for passwords set from now on. Each user's are stored with their password
 # (User.password_iterations), as clients derive the key with them on each password login; those
 # set before have LEGACY_ITERATIONS until they're changed.
@@ -31,6 +34,8 @@ ROLE_CRYPTOSIGN_USER = "user:cryptosign"
 # user:member). The router uses it to keep app management to owners and admins.
 ROLE_USER_DESKTOP = "user:{role}"
 ROLE_DESKTOP = "xconnio:deskconn:desktop:{authid}"
+# A recipient of a share on a desktop, there only to download it (deskconn-share).
+ROLE_SHARE_GUEST = "share:guest"
 OTP_LENGTH = 6
 OTP_EXPIRY_MINUTES = 5
 OTP_COOLDOWN_SECONDS = 60
@@ -58,6 +63,7 @@ TOPIC_KEY_ADD = "com.deskconn.desktop.{machine_id}.key.add"
 TOPIC_KEY_REMOVE = "com.deskconn.desktop.{machine_id}.key.remove"
 TOPIC_ACCESS_REVOKE = "com.deskconn.desktop.{machine_id}.access.revoke"
 TOPIC_ACCESS_ROLE = "com.deskconn.desktop.{machine_id}.access.role"
+TOPIC_SHARE_REVOKE = "com.deskconn.desktop.{machine_id}.share.revoke"
 
 X_DEBUG = os.getenv("X_DEBUG", "false").lower() in ("true", "1", "yes", "on")
 
@@ -216,3 +222,13 @@ async def call_desktop_notify(session: AsyncSession, machine_id: str, title: str
     except Exception:
         return "error"
     return None
+
+
+async def publish_to_machines(session: AsyncSession, topic: str, notices: list[tuple[str, Any]]) -> None:
+    """Publishes topic to each (machine authid, args), logging the ones that fail."""
+    for machine_id, args in notices:
+        uri = topic.format(machine_id=machine_id)
+        try:
+            await session.publish(uri).args(args).options(acknowledge=True)
+        except Exception:
+            log.exception("couldn't publish %s", uri)
