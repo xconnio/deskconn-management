@@ -1,10 +1,10 @@
 import asyncio
 import base64
 import hashlib
-import inspect
 import json
 import os
 import subprocess
+import typing
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock
@@ -19,6 +19,11 @@ from xconn.types import Invocation
 from main import app
 from deskconn import helpers, uris
 from deskconn.api import auth, desktop
+
+
+def db_depends(handler):
+    """The Depends a handler declares for its `db` parameter, in its Annotated type."""
+    return typing.get_type_hints(handler, include_extras=True)["db"].__metadata__[0]
 
 
 def test_password_hash_preserves_existing_credentials():
@@ -120,7 +125,7 @@ async def test_router_realm_inventory_requires_router_role(monkeypatch):
 
     uri = "com.deskconn.realm.list"
     handler = desktop.component.procedures[uri]
-    default = inspect.signature(handler).parameters["db"].default
+    default = db_depends(handler)
     monkeypatch.setattr(default, "dependency", dependency)
     session = RegistrationSession()
     await register_async(session, uri, handler)
@@ -154,7 +159,7 @@ async def test_login_invocation_resolves_dependencies_and_preserves_errors(monke
 
     uri = "com.deskconn.account.login"
     handler = auth.component.procedures[uri]
-    default = inspect.signature(handler).parameters["db"].default
+    default = db_depends(handler)
     monkeypatch.setattr(default, "dependency", dependency)
     user = SimpleNamespace(is_verified=True)
     lookup = AsyncMock(return_value=user)
@@ -198,13 +203,8 @@ async def test_core_router_registration_rpc_and_publication():
                 await _setup(app, session)
                 await helpers.call_cloud_router_rpc(session, "echo", ["value", 42], "RPC failed")
                 received = asyncio.Queue()
-                subscription = await session.subscribe("account.test", received.put).execute()
-                await (
-                    session.publish("account.test")
-                    .args("key", "role")
-                    .options(acknowledge=True, exclude_me=False)
-                    .execute()
-                )
+                subscription = await session.subscribe("account.test", received.put)
+                await session.publish("account.test").args("key", "role").options(acknowledge=True, exclude_me=False)
                 event = await asyncio.wait_for(received.get(), 5)
                 assert event.args == ["key", "role"]
                 await subscription.unsubscribe()
@@ -251,7 +251,7 @@ async def test_account_get_preserves_caller_identity_and_response(monkeypatch):
     async def dependency():
         yield database
 
-    default = inspect.signature(handler).parameters["db"].default
+    default = db_depends(handler)
     monkeypatch.setattr(default, "dependency", dependency)
     user_id = "b7f1a8b5-59d2-42a2-b55b-77a26505ad13"
     record = SimpleNamespace(id=UUID(user_id), email="test@example.com", name="Test User")
@@ -389,8 +389,8 @@ async def test_revoking_access_tells_the_desktop(monkeypatch):
         def options(self, **_):
             return self
 
-        async def execute(self):
-            return None
+        def __await__(self):
+            return asyncio.sleep(0).__await__()
 
     monkeypatch.setattr(desktop.component, "_session", SimpleNamespace(publish=Publication))
 
@@ -416,8 +416,8 @@ def capture_publications(monkeypatch, component):
         def options(self, **_):
             return self
 
-        async def execute(self):
-            return None
+        def __await__(self):
+            return asyncio.sleep(0).__await__()
 
     monkeypatch.setattr(component, "_session", SimpleNamespace(publish=Publication))
     return published
@@ -523,8 +523,8 @@ async def test_new_login_key_is_announced_with_its_expiry(monkeypatch):
         def options(self, **_):
             return self
 
-        async def execute(self):
-            return None
+        def __await__(self):
+            return asyncio.sleep(0).__await__()
 
     monkeypatch.setattr(principal.component, "_session", SimpleNamespace(publish=Publication))
 
@@ -718,7 +718,7 @@ async def test_account_create_refuses_a_weak_password_before_the_database(monkey
 
     uri = "com.deskconn.account.create"
     handler = user.component.procedures[uri]
-    monkeypatch.setattr(inspect.signature(handler).parameters["db"].default, "dependency", dependency)
+    monkeypatch.setattr(db_depends(handler), "dependency", dependency)
     lookup = AsyncMock(return_value=None)
     create = AsyncMock(
         return_value=SimpleNamespace(id="6f1c1b52-8c1e-4a8e-9a55-5d1c2a1b3c4d", email="a@x.io", name="A")
@@ -752,7 +752,10 @@ class NotifyCall:
         self._kwargs = kwargs
         return self
 
-    async def execute(self):
+    def __await__(self):
+        return self._send().__await__()
+
+    async def _send(self):
         self.calls.append((self.uri, self._args, self._kwargs))
         if self.outcome is not None:
             raise self.outcome

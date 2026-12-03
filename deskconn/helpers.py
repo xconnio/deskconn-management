@@ -193,7 +193,7 @@ def send_email(params: resend.Emails.SendParams) -> None:
 
 async def call_cloud_router_rpc(session: AsyncSession, uri: str, args: list[Any], error_message: str) -> None:
     try:
-        await session.call(uri).args(*args).execute()
+        await session.call(uri).args(*args)
     except ApplicationError as app_err:
         raise ApplicationError(uris.ERROR_INTERNAL_ERROR, f"{error_message}. Error is: {app_err.args}")
     except Exception as err:
@@ -207,7 +207,6 @@ async def call_desktop_notify(session: AsyncSession, machine_id: str, title: str
             session.call(PROCEDURE_DESKTOP_NOTIFY.format(machine_id=machine_id))
             .args(title, body)
             .kwargs(data={"sender": email})
-            .execute()
         )
     except ApplicationError as app_err:
         if app_err.uri == uris.ERROR_NO_SUCH_PROCEDURE:
