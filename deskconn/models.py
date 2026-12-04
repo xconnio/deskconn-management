@@ -262,3 +262,20 @@ class Share(Base):
     desktop_id = mapped_column(
         UUID(as_uuid=True), ForeignKey(f"{DESKCONN_SCHEMA}.desktops.id", ondelete="CASCADE"), nullable=False, index=True
     )
+
+
+class ShareSignIn(Base):
+    """The share site signing in through the web app (deskconn-share's api/sign_in.py), which owns
+    this table: a one-time code, until the share site redeems it or it expires."""
+
+    __tablename__ = "sign_ins"
+    __table_args__ = {"schema": SHARE_SCHEMA}
+
+    # sha256 of the code, which only the web app and the share site see.
+    code_hash = mapped_column(Text, primary_key=True)
+    # base64url(sha256(verifier)): only the share site's tab that started it holds the verifier.
+    challenge = mapped_column(Text, nullable=False)
+    expires_at = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    user_id = mapped_column(
+        UUID(as_uuid=True), ForeignKey(f"{DESKCONN_SCHEMA}.users.id", ondelete="CASCADE"), nullable=False
+    )

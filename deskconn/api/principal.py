@@ -36,6 +36,21 @@ async def create_and_notify_principal(
     return principal
 
 
+# Only deskconn-share calls this, for the share site's key once the user signed it in through
+# the web app (its api/sign_in.py checked that): the router lets no one else.
+SHARE_SERVICE_AUTHROLE = "xconnio:deskconn:cloud:service:share"
+
+
+@component.register("com.deskconn.account.share.principal.add", allowed_roles=[SHARE_SERVICE_AUTHROLE])
+async def add_share_principal(email: str, public_key: str, db: Annotated[AsyncSession, Depends(get_database)]):
+    db_user = await user_backend.get_user_by_email(db, email)
+    if db_user is None or not db_user.is_verified:
+        raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"No verified user with email '{email}'")
+
+    principal = await create_and_notify_principal(db, schemas.PrincipalCreate(public_key=public_key), db_user)
+    return {"expires_at": principal.expires_at.isoformat()}
+
+
 @component.register("com.deskconn.account.principal.list", response_model=schemas.PrincipalGet)
 async def list_principal(details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_user_by_email(db, details.authid)
