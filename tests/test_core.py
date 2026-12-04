@@ -18,7 +18,7 @@ from xconn.types import Invocation
 
 from main import app
 from deskconn import helpers, uris
-from deskconn.api import auth, desktop
+from deskconn.api import auth, desktop, principal
 
 
 def db_depends(handler):
@@ -874,3 +874,21 @@ def test_desktop_notify_request_limits():
         schemas.DesktopNotify(target="laptop", title="t" * 201)
     with pytest.raises(ValueError):
         schemas.DesktopNotify(target="laptop", body="b" * 2001)
+
+
+@pytest.mark.asyncio
+async def test_share_principal_is_for_verified_users_only(monkeypatch):
+    add = principal.component.procedures["com.deskconn.account.share.principal.add"]
+    expires = helpers.utcnow()
+    register = AsyncMock(return_value=SimpleNamespace(expires_at=expires))
+    monkeypatch.setattr(principal, "create_and_notify_principal", register)
+
+    user = SimpleNamespace(id=1, email="a@example.com", is_verified=False)
+    monkeypatch.setattr(principal.user_backend, "get_user_by_email", AsyncMock(return_value=user))
+    with pytest.raises(ApplicationError):
+        await add("a@example.com", "ab" * 32, db=object())
+    register.assert_not_awaited()
+
+    user.is_verified = True
+    assert await add("a@example.com", "ab" * 32, db=object()) == {"expires_at": expires.isoformat()}
+    assert register.await_args.args[1].public_key == "ab" * 32 and register.await_args.args[2] is user
