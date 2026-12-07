@@ -217,6 +217,7 @@ class DesktopBasicGet(BaseModel):
 
 class DesktopInviteInboxGet(DesktopInviteGet):
     desktop: DesktopBasicGet
+    inviter: UserGet
 
 
 class DesktopAccessListRequest(BaseModel):

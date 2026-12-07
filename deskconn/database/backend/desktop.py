@@ -280,7 +280,7 @@ async def respond_to_desktop_user_invite(
 async def list_desktop_invites_inbox(db: AsyncSession, user: models.User) -> Sequence[models.DesktopInvite]:
     stmt = (
         select(models.DesktopInvite)
-        .options(joinedload(models.DesktopInvite.desktop))
+        .options(joinedload(models.DesktopInvite.desktop), joinedload(models.DesktopInvite.inviter))
         .where(
             models.DesktopInvite.invitee_user_id == user.id,
             models.DesktopInvite.status == models.InvitationStatus.pending,

@@ -876,6 +876,27 @@ def test_desktop_notify_request_limits():
         schemas.DesktopNotify(target="laptop", body="b" * 2001)
 
 
+def test_received_invitation_says_who_sent_it():
+    from datetime import datetime, timezone
+
+    from deskconn import schemas
+
+    user_id = "6f1c1b52-8c1e-4a8e-9a55-5d1c2a1b3c4d"
+    invite = SimpleNamespace(
+        id=user_id,
+        desktop_id=user_id,
+        role="member",
+        status="pending",
+        expires_at=datetime.now(timezone.utc),
+        created_at=datetime.now(timezone.utc),
+        invitee_user_id=user_id,
+        desktop=SimpleNamespace(id=user_id, name="laptop"),
+        inviter=SimpleNamespace(id=user_id, email="owner@example.com", name="Owner"),
+    )
+    dumped = schemas.DesktopInviteInboxGet.model_validate(invite).model_dump()
+    assert dumped["inviter"]["email"] == "owner@example.com"
+
+
 @pytest.mark.asyncio
 async def test_share_principal_is_for_verified_users_only(monkeypatch):
     add = principal.component.procedures["com.deskconn.account.share.principal.add"]
