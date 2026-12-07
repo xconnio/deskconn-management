@@ -190,6 +190,32 @@ async def list_outbox_invitations(details: CallDetails, db: Annotated[AsyncSessi
     return await desktop_backend.list_desktop_invites_outbox(db, db_user)
 
 
+async def can_manage(db: AsyncSession, db_desktop: models.Desktop, db_user: models.User) -> bool:
+    if db_desktop.user_id == db_user.id:
+        return True
+
+    access = await desktop_backend.get_user_access_by_desktop_and_user(db, db_desktop.id, db_user.id)
+    return access is not None and access.role in (models.DesktopAccessRole.owner, models.DesktopAccessRole.admin)
+
+
+@component.register("com.deskconn.desktop.invitation.user.list", response_model=schemas.DesktopInviteListGet)
+async def list_desktop_invitations(
+    rs: schemas.DesktopAccessListRequest, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
+):
+    db_user = await user_backend.get_user_by_email(db, details.authid)
+    if db_user is None:
+        raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
+
+    db_desktop = await desktop_backend.get_desktop_by_id(db, rs.desktop_id)
+    if db_desktop is None:
+        raise ApplicationError(uris.ERROR_DESKTOP_NOT_FOUND, f"Desktop with id '{rs.desktop_id}' not found")
+
+    if not await can_manage(db, db_desktop, db_user):
+        raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Only the desktop owner or admin can view invitations")
+
+    return await desktop_backend.list_desktop_invites(db, db_desktop.id)
+
+
 @component.register("com.deskconn.desktop.invitation.user.cancel")
 async def cancel_desktop_invitation(
     rs: schemas.InviteCancel, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
@@ -203,7 +229,11 @@ async def cancel_desktop_invitation(
         raise ApplicationError(uris.ERROR_INVITATION_NOT_FOUND, f"Invitation '{rs.invitation_id}' not found")
 
     if invite.inviter_id != db_user.id:
-        raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Only the inviter can cancel this invitation")
+        db_desktop = await desktop_backend.get_desktop_by_id(db, invite.desktop_id)
+        if db_desktop is None or not await can_manage(db, db_desktop, db_user):
+            raise ApplicationError(
+                uris.ERROR_USER_NOT_AUTHORIZED, "Only the inviter or an admin can cancel this invitation"
+            )
 
     if invite.status != models.InvitationStatus.pending:
         raise ApplicationError(uris.ERROR_INVITATION_INVALID, "Invitation is no longer pending")
@@ -295,8 +325,8 @@ async def update_user_access_role(
         raise ApplicationError(uris.ERROR_DESKTOP_ACCESS_NOT_FOUND, f"Access record '{rs.access_id}' not found")
 
     db_desktop = await desktop_backend.get_desktop_by_id(db, db_access.desktop_id)
-    if db_desktop.user_id != db_user.id:
-        raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Only the desktop owner can change access roles")
+    if not await can_manage(db, db_desktop, db_user):
+        raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Only the desktop owner or admin can change roles")
 
     if db_access.role == models.DesktopAccessRole.owner:
         raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Cannot change the owner's role")
@@ -336,8 +366,8 @@ async def revoke_user_access(
         raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Cannot revoke the owner's access")
 
     db_desktop = await desktop_backend.get_desktop_by_id(db, db_access.desktop_id)
-    if db_desktop.user_id != db_user.id:
-        raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Only the desktop owner can revoke access")
+    if not await can_manage(db, db_desktop, db_user):
+        raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Only the desktop owner or admin can revoke access")
 
     authids = await desktop_backend.revoke_user_access(db, db_access)
 

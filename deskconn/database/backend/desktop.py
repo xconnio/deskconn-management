@@ -280,7 +280,7 @@ async def respond_to_desktop_user_invite(
 async def list_desktop_invites_inbox(db: AsyncSession, user: models.User) -> Sequence[models.DesktopInvite]:
     stmt = (
         select(models.DesktopInvite)
-        .options(joinedload(models.DesktopInvite.desktop))
+        .options(joinedload(models.DesktopInvite.desktop), joinedload(models.DesktopInvite.inviter))
         .where(
             models.DesktopInvite.invitee_user_id == user.id,
             models.DesktopInvite.status == models.InvitationStatus.pending,
@@ -298,6 +298,21 @@ async def list_desktop_invites_outbox(db: AsyncSession, user: models.User) -> Se
         .options(joinedload(models.DesktopInvite.invitee_user))
         .where(
             models.DesktopInvite.inviter_id == user.id,
+            models.DesktopInvite.status == models.InvitationStatus.pending,
+        )
+    )
+
+    result = await db.execute(stmt)
+
+    return result.scalars().unique().all()
+
+
+async def list_desktop_invites(db: AsyncSession, desktop_id: UUID) -> Sequence[models.DesktopInvite]:
+    stmt = (
+        select(models.DesktopInvite)
+        .options(joinedload(models.DesktopInvite.invitee_user), joinedload(models.DesktopInvite.inviter))
+        .where(
+            models.DesktopInvite.desktop_id == desktop_id,
             models.DesktopInvite.status == models.InvitationStatus.pending,
         )
     )
