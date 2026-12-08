@@ -1,20 +1,16 @@
 # DeskConn Management
 
-Identity, machine enrollment, and access management for
-[DeskConn](https://github.com/xconnio/deskconn).
-
-The service manages accounts, verification, client credentials, machine sharing,
-and invitations. Built with Python and [XConn](https://github.com/xconnio/xconn),
-it exposes RPCs through the DeskConn Hub and stores application data in PostgreSQL.
+DeskConn's cloud service. Accounts, keys, machines, access and invitations are
+the router's (XConn's `xconn-iam`); this service adds what is DeskConn's own.
+Built with Python and [XConn](https://github.com/xconnio/xconn), it exposes RPCs
+through the DeskConn Hub and stores its data in PostgreSQL.
 
 ## Responsibilities
 
-- **Accounts:** registration, email verification, login verification, and password reset.
-- **Credentials:** register and remove client devices and public-key principals.
-- **Machines:** enroll, list, update, and detach machines.
-- **Access:** manage machine roles, sharing, and invitations.
-- **Hub integration:** answer authentication and access checks, manage machine
-  realms, and publish credential and access updates.
+- **Email:** delivers the router's codes and invitations (`com.deskconn.email.send`).
+- **CLI login:** the CLI's browser login, which approves a key with `principal.grant`.
+- **Shares:** files shared from a machine by link or to named accounts. Machines
+  call in through their own realm, and recipients join it with a ticket.
 
 ## How it fits
 
@@ -31,8 +27,7 @@ flowchart LR
 ```
 
 Management connects to the Hub's shared `com.deskconn` realm using
-CryptoSign. The Hub routes application traffic and enforces its connection and
-procedure permissions; Management provides account and access data.
+CryptoSign. It reads the router's `iam` schema, never writes it.
 
 ## Local development
 
@@ -49,14 +44,16 @@ This creates `.venv`, installs the service and test dependencies, and copies
 settings before continuing:
 
 ```sh
-make db
+make db       # PostgreSQL and its roles
+# start the Hub once: it creates the iam schema's tables
+make migrate
 make run
 ```
 
-`make db` starts PostgreSQL, initializes the database roles, and applies Alembic
-migrations. The service uses the published XConn Python package; supported wheels
-include the native runtime, so normal installation needs neither Rust nor a
-sibling XConn checkout.
+`make db` starts PostgreSQL and initializes the database roles; migrations need
+the Hub's tables, which it creates when it first starts. The service uses the
+published XConn Python package; supported wheels include the native runtime, so
+normal installation needs neither Rust nor a sibling XConn checkout.
 
 See [configuration and deployment](docs/deployment.md) for connection URLs,
 CryptoSign credentials, email settings, Docker, and migrations.

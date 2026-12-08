@@ -6,7 +6,8 @@ from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from deskconn import models
+from deskconn import iam, models
+from deskconn.share import models as share_models  # noqa: F401 (its tables)
 from deskconn.models import DESKCONN_SCHEMA
 from deskconn.database.database import DATABASE_URL
 
@@ -19,6 +20,11 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = models.Base.metadata
+
+
+def include_object(object, name, type_, reflected, compare_to) -> bool:
+    # The router migrates its own schema.
+    return not (type_ == "table" and object.schema == iam.SCHEMA)
 
 
 def run_migrations_offline() -> None:
@@ -40,6 +46,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         include_schemas=True,
+        include_object=include_object,
         version_table_schema=DESKCONN_SCHEMA,
     )
 
@@ -53,6 +60,7 @@ def do_run_migrations(connection: Connection) -> None:
         target_metadata=target_metadata,
         compare_type=True,
         include_schemas=True,
+        include_object=include_object,
         version_table_schema=DESKCONN_SCHEMA,
     )
 

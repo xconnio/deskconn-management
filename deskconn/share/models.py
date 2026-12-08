@@ -1,73 +1,14 @@
 import enum
 
-from sqlalchemy import UUID, BigInteger, Boolean, DateTime, Enum, ForeignKey, Index, Integer, Text
+from sqlalchemy import UUID, BigInteger, DateTime, Enum, ForeignKey, Index, Integer, Text
 from sqlalchemy.dialects.postgresql import ARRAY
-from sqlalchemy.orm import declarative_base, mapped_column, relationship
+from sqlalchemy.orm import mapped_column, relationship
 
+from deskconn.iam import Account, Resource
+from deskconn.models import Base
 from deskconn.share import helpers
 
-# All tables belong to deskconn-account-service, which migrates them. Mapped here with only the
-# columns this service uses; it only writes shares.
-ACCOUNT_SCHEMA = "deskconn"
-# The shares, in a schema of their own.
 SHARE_SCHEMA = "share"
-
-Base = declarative_base()
-
-
-class User(Base):
-    __tablename__ = "users"
-    __table_args__ = {"schema": ACCOUNT_SCHEMA}
-
-    id = mapped_column(UUID(as_uuid=True), primary_key=True)
-    email = mapped_column(Text, nullable=False)
-    name = mapped_column(Text, nullable=False)
-    is_verified = mapped_column(Boolean)
-
-
-class Desktop(Base):
-    __tablename__ = "desktops"
-    __table_args__ = {"schema": ACCOUNT_SCHEMA}
-
-    id = mapped_column(UUID(as_uuid=True), primary_key=True)
-    authid = mapped_column(Text, nullable=False)
-    name = mapped_column(Text, nullable=False)
-    # The machine's CryptoSign key: recipients check the daemon's key exchange signature with it.
-    public_key = mapped_column(Text, nullable=False)
-    realm = mapped_column(Text, nullable=False)
-
-
-class DesktopUserAccess(Base):
-    __tablename__ = "desktop_user_access"
-    __table_args__ = {"schema": ACCOUNT_SCHEMA}
-
-    id = mapped_column(UUID(as_uuid=True), primary_key=True)
-    desktop_id = mapped_column(UUID(as_uuid=True), nullable=False)
-    user_id = mapped_column(UUID(as_uuid=True), nullable=False)
-    # owner, admin or member.
-    role = mapped_column(
-        Enum("owner", "admin", "member", name="desktop_access_role", schema=ACCOUNT_SCHEMA, create_type=False),
-        nullable=False,
-    )
-
-
-class Principal(Base):
-    __tablename__ = "principals"
-    __table_args__ = {"schema": ACCOUNT_SCHEMA}
-
-    id = mapped_column(UUID(as_uuid=True), primary_key=True)
-    public_key = mapped_column(Text, nullable=False)
-    expires_at = mapped_column(DateTime(timezone=True), nullable=False)
-    user_id = mapped_column(UUID(as_uuid=True), nullable=False)
-
-
-class Device(Base):
-    __tablename__ = "devices"
-    __table_args__ = {"schema": ACCOUNT_SCHEMA}
-
-    id = mapped_column(UUID(as_uuid=True), primary_key=True)
-    public_key = mapped_column(Text, nullable=False)
-    user_id = mapped_column(UUID(as_uuid=True), nullable=False)
 
 
 class ContentType(str, enum.Enum):
@@ -77,7 +18,7 @@ class ContentType(str, enum.Enum):
 
 
 class Share(Base):
-    """share.shares, owned by deskconn-account-service: keep it the same as its model there."""
+    """A share. The content stays on the machine."""
 
     __tablename__ = "shares"
     __table_args__ = (
@@ -95,7 +36,7 @@ class Share(Base):
     size = mapped_column(BigInteger)
     # sha256 of the token in a public share's link. The link itself is never sent to us.
     auth_token_hash = mapped_column(Text)
-    # Emails of the users the share is for, matched exactly (see account_emails). Empty: public.
+    # Lowercased emails of the accounts the share is for. Empty: public.
     recipients = mapped_column(ARRAY(Text), nullable=False, server_default="{}")
     not_before = mapped_column(DateTime(timezone=True))
     not_after = mapped_column(DateTime(timezone=True), nullable=False)
@@ -108,20 +49,18 @@ class Share(Base):
     revoked_at = mapped_column(DateTime(timezone=True))
     created_at = mapped_column(DateTime(timezone=True), nullable=False, default=helpers.utcnow)
 
-    owner_id = mapped_column(
-        UUID(as_uuid=True), ForeignKey(f"{ACCOUNT_SCHEMA}.users.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    owner_id = mapped_column(UUID(as_uuid=True), ForeignKey(Account.id, ondelete="CASCADE"), nullable=False, index=True)
     desktop_id = mapped_column(
-        UUID(as_uuid=True), ForeignKey(f"{ACCOUNT_SCHEMA}.desktops.id", ondelete="CASCADE"), nullable=False, index=True
+        UUID(as_uuid=True), ForeignKey(Resource.id, ondelete="CASCADE"), nullable=False, index=True
     )
 
-    owner = relationship(User)
-    desktop = relationship(Desktop)
+    owner = relationship(Account)
+    desktop = relationship(Resource)
 
 
 class SignIn(Base):
-    """share.sign_ins, owned by deskconn-account-service: the share site signing in through the
-    web app (api/sign_in.py). A one-time code, until it's redeemed or expires."""
+    """The share site signing in through the web app: a one-time code, until it's redeemed or
+    expires."""
 
     __tablename__ = "sign_ins"
     __table_args__ = {"schema": SHARE_SCHEMA}
@@ -129,6 +68,4 @@ class SignIn(Base):
     code_hash = mapped_column(Text, primary_key=True)
     challenge = mapped_column(Text, nullable=False)
     expires_at = mapped_column(DateTime(timezone=True), nullable=False, index=True)
-    user_id = mapped_column(
-        UUID(as_uuid=True), ForeignKey(f"{ACCOUNT_SCHEMA}.users.id", ondelete="CASCADE"), nullable=False
-    )
+    user_id = mapped_column(UUID(as_uuid=True), ForeignKey(Account.id, ondelete="CASCADE"), nullable=False)

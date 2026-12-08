@@ -23,12 +23,14 @@ uv pip install -e '.[test]'
 | `DESKCONN_DATABASE_URL` | SQLAlchemy connection URL using `postgresql+asyncpg` |
 | `DESKCONN_POSTGRES_HOST` | PostgreSQL host used by the example connection URL |
 | `ACCOUNT_SERVICE_DB_USER`, `ACCOUNT_SERVICE_DB_PASSWORD` | Management database credentials; also used by database initialization |
-| `ROUTER_DB_USER`, `ROUTER_DB_PASSWORD` | Hub database credentials created by database initialization |
+| `ROUTER_DB_USER`, `ROUTER_DB_PASSWORD` | The Hub's database role, which owns the `iam` schema |
 | `ROUTER_URL` | Hub WAMP endpoint; for local RawSocket, use `rs://127.0.0.1:8084/rs` |
 | `DESKCONN_ACCOUNT_AUTHID` | Service identity; the supplied deployment uses `deskconn-account-service` |
 | `DESKCONN_ACCOUNT_PRIVATE_KEY` | Service CryptoSign private key; its public key must match the Hub configuration |
 | `X_DEBUG` | When true, prints email contents including verification codes instead of sending them |
 | `RESEND_API_KEY` | Required for email delivery when debug mode is disabled |
+| `DESKCONN_CLI_LOGIN_URL` | Where the CLI's browser login is approved |
+| `DESKCONN_SHARE_URL` | The share site, for named shares' links |
 
 Use deployment-specific credentials outside local development. Configure the
 Hub's `DESKCONN_ACCOUNT_SERVICE_PUBLIC_KEY` to match the service key. The service
@@ -37,14 +39,6 @@ identity must have permission to register its RPCs and perform its Hub operation
 The host example defaults to a WebSocket URL; set `ROUTER_URL` explicitly to an
 endpoint enabled by your Hub. The Python client also supports RawSocket with
 `rs://`; `rss://` is not the spelling used by this transport.
-
-## Router realm inventory
-
-The private `com.deskconn.realm.list` RPC takes no arguments and returns one
-positional result containing a list of `{realm, authid}` records for attached
-machines. The router must disclose the caller's role and grant call permission
-to its internal `xconnio:deskconn:router` role. Management rejects calls from
-other roles, including calls with no disclosed role.
 
 ## Database and migrations
 
@@ -55,7 +49,8 @@ For the local Compose database and host-run service, keep
 make db
 ```
 
-For an existing database, apply migrations with:
+Then start the Hub once, so it creates its `iam` schema's tables, which the
+shares refer to. Apply migrations with:
 
 ```sh
 make migrate
@@ -68,7 +63,8 @@ make migration name=describe_the_change
 ```
 
 Review generated migrations before applying them. Hub and Management must use
-the same DeskConn database, with their respective database roles.
+the same DeskConn database, with their respective database roles: the Hub owns
+the `iam` schema, and Management may only read it and refer to it.
 
 ## Email
 

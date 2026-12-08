@@ -3,6 +3,7 @@ from datetime import datetime
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from deskconn import iam
 from deskconn.share import models
 
 
@@ -13,7 +14,7 @@ async def purge_sign_ins(db: AsyncSession, before: datetime) -> None:
 
 
 async def create_sign_in(
-    db: AsyncSession, code_hash: str, challenge: str, user: models.User, expires_at: datetime
+    db: AsyncSession, code_hash: str, challenge: str, user: iam.Account, expires_at: datetime
 ) -> None:
     db_sign_in = models.SignIn(code_hash=code_hash, challenge=challenge, user_id=user.id, expires_at=expires_at)
     db.add(db_sign_in)

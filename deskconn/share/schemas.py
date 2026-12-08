@@ -28,11 +28,11 @@ PublicKeyHex = Annotated[str, StringConstraints(to_lower=True, pattern=r"^[0-9a-
 
 
 def bare_email(value: str) -> str:
-    """A bare email, kept as typed: accounts' emails are matched exactly."""
+    """A bare email, lowercased as the router's accounts have them."""
     _, email = validate_email(value)
     if email.lower() != value.lower():
         raise ValueError("give a bare email address, like bob@example.com")
-    return value
+    return value.lower()
 
 
 Email = Annotated[str, AfterValidator(bare_email)]
@@ -103,8 +103,9 @@ class ShareInfo(ShareView):
     # The realm to join for share.open, and the key that signs the machine's key exchange.
     realm: str = Field(validation_alias=AliasPath("desktop", "realm"))
     machine_public_key: str = Field(validation_alias=AliasPath("desktop", "public_key"))
-    # Whether the machine is connected; None when unknown or not asked (share.received).
-    online: bool | None = None
+    # A named recipient's login to the machine's realm (the ticket's role is share:guest).
+    guest_authid: str | None = None
+    guest_ticket: str | None = None
     # Needed for the link and status, not shown to recipients.
     recipients: list[str] = Field(exclude=True)
     revoked_at: DateTimeStr | None = Field(exclude=True)
@@ -165,4 +166,5 @@ class SignInRedeemed(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     authid: str
-    expires_at: str
+    # None: never.
+    expires_at: str | None

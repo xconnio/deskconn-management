@@ -1,4 +1,5 @@
 import secrets
+from datetime import datetime, timezone
 from typing import Annotated
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6,6 +7,7 @@ from xconn import Component
 from xconn.exception import ApplicationError
 from xconn.types import CallDetails, Depends
 
+from deskconn import iam
 from deskconn.share import helpers, models, schemas, uris
 from deskconn.database.database import get_database
 from deskconn.share.backend import share as share_backend
@@ -42,7 +44,7 @@ async def create(rs: schemas.ShareCreate, details: CallDetails, db: Annotated[As
     if rs.not_after > now + helpers.MAX_TTL:
         raise ApplicationError(uris.ERROR_INVALID_ARGUMENT, "not_after must be within a year from now")
 
-    rs.recipients = await user_backend.account_emails(db, [str(email) for email in rs.recipients])
+    rs.recipients = sorted(set(rs.recipients))
     if bool(rs.recipients) == (rs.auth_token_hash is not None):
         raise ApplicationError(
             uris.ERROR_INVALID_ARGUMENT, "Give auth_token_hash for a public share, or recipients for named users"
@@ -89,55 +91,72 @@ async def revoke(share_id: str, details: CallDetails, db: Annotated[AsyncSession
     if db_share is None or db_share.owner_id != db_user.id:
         raise ApplicationError(uris.ERROR_SHARE_NOT_FOUND, f"Share with id '{share_id}' not found")
 
+    # The machine refuses its downloads at share.authorize, and drops it at its next share.sync.
     if db_share.revoked_at is None:
         db_share.revoked_at = helpers.utcnow()
         await db.commit()
 
-    # Sent on a repeated revoke too, for a machine that missed it.
-    await helpers.publish_to_machine(
-        component.session, helpers.TOPIC_SHARE_REVOKE, db_share.desktop.authid, db_share.id
-    )
+
+# Only the router may publish under io.xconn.iam.
+@component.subscribe("io.xconn.iam.account.on_delete")
+async def account_deleted(account: dict, principals: list, db: Annotated[AsyncSession, Depends(get_database)]):
+    await share_backend.forget_recipient(db, account["email"].lower())
 
 
 @component.register(
     "com.deskconn.share.info",
     response_model=schemas.ShareInfo,
-    allowed_roles=[helpers.ROLE_CRYPTOSIGN_USER, helpers.ROLE_SHARE_GUEST],
+    allowed_roles=[helpers.ROLE_CRYPTOSIGN_USER, helpers.ROLE_ANONYMOUS_CLI],
 )
-async def info(share_id: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
+async def info(
+    share_id: str,
+    details: CallDetails,
+    db: Annotated[AsyncSession, Depends(get_database)],
+    ticket: str | None = None,
+):
+    """A share, for its owner, a named recipient, or the holder of a public link's ticket."""
     db_share = await share_backend.get_share(db, share_id)
-    if details.authrole == helpers.ROLE_SHARE_GUEST:
-        # A ticket login for this share holds its link.
-        allowed = details.authid == share_id
+    recipient = None
+    if details.authrole == helpers.ROLE_ANONYMOUS_CLI:
+        allowed = db_share is not None and db_share.auth_token_hash is not None and ticket is not None
+        allowed = allowed and helpers.ticket_matches(ticket, db_share.auth_token_hash)
     else:
         db_user = await user_backend.get_verified_user(db, details.authid)
-        allowed = db_share is not None and (db_user.id == db_share.owner_id or db_user.email in db_share.recipients)
-    if db_share is None or not allowed:
+        recipient = db_share is not None and db_user.email in db_share.recipients and db_user.id != db_share.owner_id
+        allowed = db_share is not None and (db_user.id == db_share.owner_id or recipient)
+    if not allowed:
         raise ApplicationError(uris.ERROR_SHARE_NOT_FOUND, f"Share with id '{share_id}' not found")
 
-    db_share.online = await helpers.machine_online(component.session, db_share.desktop.authid)
+    # A named recipient has no access to the machine: they join its realm with this ticket.
+    if recipient:
+        db_share.guest_authid = helpers.recipient_authid(db_share.id, db_user.id)
+        db_share.guest_ticket = helpers.recipient_ticket(
+            db_share.guest_authid, db_share.desktop.realm, helpers.utcnow()
+        )
     return db_share
 
 
-@component.register(
-    "com.deskconn.share.verify", response_model=schemas.ShareGuestLogin, allowed_roles=[helpers.ROLE_ROUTER]
-)
+@component.register("com.deskconn.share.verify", response_model=schemas.ShareGuestLogin, allowed_roles=[iam.ROLE])
 async def verify(authid: str, ticket: str, realm: str, db: Annotated[AsyncSession, Depends(get_database)]):
-    """Ticket login for a public link's holder: authid is the share id."""
-    # ponytail: unthrottled; tickets can't be guessed, and flooding is for the router's edge to limit.
-    db_share = await share_backend.get_share(db, authid)
-    valid = db_share is not None and db_share.auth_token_hash is not None
-    valid = valid and helpers.ticket_matches(ticket, db_share.auth_token_hash)
-    # A revoked share still logs in to com.deskconn, for share.info to say so.
-    if valid and realm != helpers.CLOUD_REALM:
-        valid = realm == db_share.desktop.realm and db_share.revoked_at is None and db_share.owner_can_share
+    """The router's ticket check for a machine's realm: a public link's holder joins as the share
+    id with the link's ticket, a named recipient as <share id>.<account id> with share.info's."""
+    recipient = helpers.parse_recipient(authid)
+    db_share = await share_backend.get_share(db, recipient[0] if recipient else authid)
+    valid = db_share is not None and realm == db_share.desktop.realm
+    valid = valid and db_share.revoked_at is None and db_share.owner_can_share
+    if valid and recipient:
+        db_user = await user_backend.get_user_by_id(db, recipient[1])
+        valid = db_user is not None and db_user.email in db_share.recipients
+        valid = valid and helpers.recipient_ticket_valid(ticket, authid, realm, helpers.utcnow())
+    elif valid:
+        valid = db_share.auth_token_hash is not None and helpers.ticket_matches(ticket, db_share.auth_token_hash)
     if not valid:
         raise ApplicationError(uris.ERROR_AUTHENTICATION_FAILED, "Invalid share ticket")
 
-    return schemas.ShareGuestLogin(authid=db_share.id, authrole=helpers.ROLE_SHARE_GUEST)
+    return schemas.ShareGuestLogin(authid=authid, authrole=helpers.ROLE_SHARE_GUEST)
 
 
-@component.register("com.deskconn.share.authorize", response_model=schemas.ShareAuthorized)
+@component.register("com.deskconn.share.authorize", response_model=schemas.ShareAuthorized, allowed_roles=[iam.ROLE])
 async def authorize(
     rs: schemas.ShareAuthorize, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
 ):
@@ -149,14 +168,21 @@ async def authorize(
     if status != helpers.STATUS_AVAILABLE:
         raise ApplicationError(helpers.STATUS_ERRORS[status], f"Share '{rs.share_id}' is {status}")
 
-    allowed = rs.recipient in db_share.recipients if db_share.recipients else rs.recipient == db_share.id
+    db_user = None
+    if db_share.recipients:
+        recipient = helpers.parse_recipient(rs.recipient)
+        if recipient and recipient[0] == db_share.id:
+            db_user = await user_backend.get_user_by_id(db, recipient[1])
+        allowed = db_user is not None and db_user.email in db_share.recipients
+    else:
+        allowed = rs.recipient == db_share.id
     if not allowed:
         raise ApplicationError(
             uris.ERROR_USER_NOT_AUTHORIZED, f"'{rs.recipient}' may not download share '{rs.share_id}'"
         )
 
     # Named recipients' keys, to check their signature in the key exchange.
-    keys = await user_backend.get_user_public_keys(db, rs.recipient, now) if db_share.recipients else []
+    keys = await user_backend.get_user_public_keys(db, db_user.id, now) if db_user else []
     if rs.client_key and rs.client_key not in keys:
         raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, f"That key isn't one of '{rs.recipient}''s")
 
@@ -164,7 +190,7 @@ async def authorize(
     return schemas.ShareAuthorized(recipient_keys=keys, download=download, limited=db_share.max_downloads is not None)
 
 
-@component.register("com.deskconn.share.release")
+@component.register("com.deskconn.share.release", allowed_roles=[iam.ROLE])
 async def release(
     share_id: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)], download: int = 0
 ):
@@ -173,7 +199,7 @@ async def release(
     await share_backend.release_download(db, db_share, download)
 
 
-@component.register("com.deskconn.share.sync")
+@component.register("com.deskconn.share.sync", allowed_roles=[iam.ROLE])
 async def sync(details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]) -> list[str]:
     """The calling machine's shares that are neither revoked nor expired."""
     db_desktop = await desktop_backend.get_desktop_by_authid(db, helpers.machine_authid(details))
@@ -221,6 +247,7 @@ async def signin_redeem(rs: schemas.SignInRedeem, db: Annotated[AsyncSession, De
     if db_user is None or not db_user.is_verified:
         raise ApplicationError(uris.ERROR_SIGN_IN_INVALID, "This sign-in has expired or was already used")
 
-    # The account service registers the key, and tells the user's machines about it.
-    reply = await component.session.call(helpers.PROCEDURE_ADD_PRINCIPAL).args(db_user.email, rs.public_key)
-    return schemas.SignInRedeemed(authid=db_user.email, expires_at=reply.args[0]["expires_at"])
+    reply = await component.session.call(iam.GRANT).args(db_user.email, rs.public_key, helpers.SHARE_SITE_KEY_NAME)
+    expires_ms = reply.args[0]["expires_at"]
+    expires_at = datetime.fromtimestamp(expires_ms / 1000, timezone.utc).isoformat() if expires_ms else None
+    return schemas.SignInRedeemed(authid=db_user.email, expires_at=expires_at)

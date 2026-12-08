@@ -1,38 +1,35 @@
 import base64
+import functools
 import hashlib
 import hmac
-import logging
 import os
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
 from dotenv import load_dotenv
-from xconn.async_client import AsyncSession
 from xconn.exception import ApplicationError
 from xconn.types import CallDetails
 
+from deskconn import iam
 from deskconn.share import uris
 
 load_dotenv()
 
-log = logging.getLogger(__name__)
-
-CLOUD_REALM = "com.deskconn"
-
 ROLE_CRYPTOSIGN_USER = "user:cryptosign"
-ROLE_ROUTER = "xconnio:deskconn:router"
-# Holders of a public link, on com.deskconn and on the sender's machine realm (ticket login).
+# A share's recipient on the sender's machine realm (ticket login).
 ROLE_SHARE_GUEST = "share:guest"
 # The anonymous login the share site (and `desk auth login`) start with, on com.deskconn.
 ROLE_ANONYMOUS_CLI = "xconnio:deskconn:app:cli"
-# A machine's daemon on com.deskconn.
-ROLE_DESKTOP = "xconnio:deskconn:desktop:{authid}"
-
-TOPIC_SHARE_REVOKE = "com.deskconn.desktop.{machine_id}.share.revoke"
+# A machine's daemon, on its own realm.
+ROLE_MACHINE = "resource"
 
 SHARE_URL = os.getenv("DESKCONN_SHARE_URL", "https://share.deskconn.com").rstrip("/")
 # How long the share site has to redeem a sign-in code.
 SIGN_IN_TTL = timedelta(minutes=2)
-PROCEDURE_ADD_PRINCIPAL = "com.deskconn.account.share.principal.add"
+# What the share site's key is called among the account's keys.
+SHARE_SITE_KEY_NAME = "Deskconn Share"
+# How long a named recipient has to join the machine's realm with its ticket.
+RECIPIENT_TICKET_TTL = timedelta(minutes=10)
 DEFAULT_TTL = timedelta(days=7)
 # The latest a share may end, from now.
 MAX_TTL = timedelta(days=365)
@@ -95,26 +92,50 @@ def share_link(share_id: str) -> str:
 
 
 def machine_authid(details: CallDetails) -> str:
-    """The caller's machine authid, when the caller is a machine's daemon."""
-    if details.authid is None or details.authrole != ROLE_DESKTOP.format(authid=details.authid):
+    """The machine whose daemon made this call, which the router forwarded from its realm."""
+    forward_for = details.get("forward_for") if details.authrole == iam.ROLE else None
+    caller = forward_for[0] if isinstance(forward_for, list) and forward_for else None
+    if not isinstance(caller, dict) or caller.get("authrole") != ROLE_MACHINE or not caller.get("authid"):
         raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Only a machine's daemon may call this")
 
-    return details.authid
+    return caller["authid"]
 
 
-async def machine_online(session: AsyncSession, machine_authid: str) -> bool | None:
-    """Whether the machine's daemon is connected; None if the router couldn't say."""
+# A named recipient joins the machine's realm as <share id>.<account id>: an email can't be a
+# guest's authid, so the router never mistakes the guest for the account.
+def recipient_authid(share_id: str, account_id: UUID) -> str:
+    return f"{share_id}.{account_id}"
+
+
+def parse_recipient(authid: str) -> tuple[str, UUID] | None:
+    share_id, _, account_id = authid.partition(".")
     try:
-        reply = await session.call("wamp.session.count").args([ROLE_DESKTOP.format(authid=machine_authid)])
-        return reply.args[0] > 0
-    except Exception:
+        return share_id, UUID(account_id)
+    except ValueError:
         return None
 
 
-async def publish_to_machine(session: AsyncSession, topic: str, machine_authid: str, *args) -> None:
-    """Publishes topic to the machine, logging a failure: it catches up at its next sync."""
-    uri = topic.format(machine_id=machine_authid)
-    try:
-        await session.publish(uri).args(*args).options(acknowledge=True)
-    except Exception:
-        log.exception("couldn't publish %s", uri)
+@functools.cache
+def ticket_key() -> bytes:
+    """Signs named recipients' tickets: from the service's key, so they survive a restart. Read on
+    first use, so migrations run without it."""
+    return hashlib.sha256(
+        b"deskconn-share-recipient-ticket" + os.environ["DESKCONN_ACCOUNT_PRIVATE_KEY"].encode()
+    ).digest()
+
+
+def recipient_ticket(authid: str, realm: str, now: datetime) -> str:
+    expires = int((now + RECIPIENT_TICKET_TTL).timestamp())
+    return f"{expires}.{_ticket_mac(authid, realm, expires)}"
+
+
+def recipient_ticket_valid(ticket: str, authid: str, realm: str, now: datetime) -> bool:
+    expires, _, mac = ticket.partition(".")
+    if not expires.isdigit() or int(expires) <= now.timestamp():
+        return False
+    return hmac.compare_digest(mac, _ticket_mac(authid, realm, int(expires)))
+
+
+def _ticket_mac(authid: str, realm: str, expires: int) -> str:
+    digest = hmac.new(ticket_key(), f"{authid}\n{realm}\n{expires}".encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
