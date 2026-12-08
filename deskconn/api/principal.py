@@ -38,7 +38,8 @@ async def create_and_notify_principal(
 
 # Only deskconn-share calls this, for the share site's key once the user signed it in through
 # the web app (its api/sign_in.py checked that): the router lets no one else.
-SHARE_SERVICE_AUTHROLE = "xconnio:deskconn:cloud:service:share"
+# Shares are served by this service itself (deskconn/share), which registers the share site's key.
+SHARE_SERVICE_AUTHROLE = "xconnio:deskconn:cloud:service:account"
 
 
 @component.register("com.deskconn.account.share.principal.add", allowed_roles=[SHARE_SERVICE_AUTHROLE])
