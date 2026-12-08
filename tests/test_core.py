@@ -587,6 +587,8 @@ def test_cli_login_purpose_defaults_to_login_for_older_clis():
     assert schemas.CLILoginStart(public_key="ab" * 32, hostname="laptop").purpose == "login"
     with pytest.raises(ValueError):
         schemas.CLILoginStart(public_key="ab" * 32, hostname="laptop", purpose="other")
+    with pytest.raises(ValueError):
+        schemas.CLILoginStart(public_key="ab" * 32, hostname="  ")
 
 
 def test_user_code_is_typed_back_in_any_case():
@@ -605,7 +607,7 @@ async def test_cli_login_start_keeps_the_code_out_of_the_link(monkeypatch):
         created.append(data)
         return SimpleNamespace(user_code=data.user_code)
 
-    monkeypatch.setattr(auth.principal_backend, "principal_exists_by_public_key", AsyncMock(return_value=False))
+    monkeypatch.setattr(auth.iam, "key_exists", AsyncMock(return_value=False))
     monkeypatch.setattr(auth.cli_login_backend, "delete_expired_cli_logins", AsyncMock())
     monkeypatch.setattr(auth.cli_login_backend, "create_cli_login", create_cli_login)
 
@@ -623,21 +625,11 @@ async def test_cli_login_start_keeps_the_code_out_of_the_link(monkeypatch):
 async def test_cli_login_start_rejects_a_registered_key(monkeypatch):
     from deskconn import schemas
 
-    monkeypatch.setattr(auth.principal_backend, "principal_exists_by_public_key", AsyncMock(return_value=True))
+    monkeypatch.setattr(auth.iam, "key_exists", AsyncMock(return_value=True))
     rs = schemas.CLILoginStart(public_key="ab" * 32, hostname="laptop")
     with pytest.raises(ApplicationError) as e:
         await cli_login_handler("start")(rs, SimpleNamespace(session_id=7), db=object())
     assert e.value.uri == uris.ERROR_PRINCIPAL_EXISTS
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("procedure", ["get", "approve", "deny"])
-async def test_cli_login_answering_needs_a_verified_user(monkeypatch, procedure):
-    user = SimpleNamespace(email="owner@example.com", is_verified=False)
-    monkeypatch.setattr(auth.user_backend, "get_user_by_email", AsyncMock(return_value=user))
-    with pytest.raises(ApplicationError) as e:
-        await cli_login_handler(procedure)("abcd-efgh", SimpleNamespace(authid=user.email), db=object())
-    assert e.value.uri == uris.ERROR_USER_NOT_VERIFIED
 
 
 @pytest.mark.asyncio
@@ -660,11 +652,11 @@ async def test_cli_login_poll(monkeypatch, status, expires_in, key_exists, answe
         status=models.CLILoginStatus(status),
         expires_at=helpers.utcnow() + timedelta(seconds=expires_in),
         public_key="ab" * 32,
-        user=SimpleNamespace(email="owner@example.com"),
+        email="owner@example.com",
     )
     monkeypatch.setattr(auth.cli_login_backend, "get_cli_login_by_device_code", AsyncMock(return_value=db_login))
     principal = SimpleNamespace(expires_at=None) if key_exists else None
-    monkeypatch.setattr(auth.principal_backend, "get_user_principal", AsyncMock(return_value=principal))
+    monkeypatch.setattr(auth.iam, "account_key", AsyncMock(return_value=principal))
 
     for _ in range(2):  # asking again, after a lost reply, gets the same answer
         result = await cli_login_handler("poll")("device-code", db=object())
@@ -678,21 +670,53 @@ async def test_cli_login_unknown_device_code_is_expired(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_cli_login_approve_registers_the_started_key(monkeypatch):
-    user = SimpleNamespace(id=1, email="owner@example.com", is_verified=True)
-    db_login = SimpleNamespace(public_key="ab" * 32)
+async def test_cli_login_approve_grants_the_started_key(monkeypatch):
+    db_login = SimpleNamespace(public_key="ab" * 32, hostname="laptop")
     approve = AsyncMock()
-    register = AsyncMock()
-    monkeypatch.setattr(auth.user_backend, "get_user_by_email", AsyncMock(return_value=user))
+    calls = []
+
+    class Call:
+        def __init__(self, uri):
+            self.uri = uri
+
+        async def args(self, *args):
+            calls.append((self.uri, args))
+
     monkeypatch.setattr(auth.cli_login_backend, "get_pending_cli_login_by_user_code", AsyncMock(return_value=db_login))
     monkeypatch.setattr(auth.cli_login_backend, "approve_cli_login", approve)
-    monkeypatch.setattr(auth, "create_and_notify_principal", register)
+    monkeypatch.setattr(auth.component, "_session", SimpleNamespace(call=Call))
 
-    await cli_login_handler("approve")("abcd-efgh", SimpleNamespace(authid=user.email), db=object())
+    await cli_login_handler("approve")("abcd-efgh", SimpleNamespace(authid="owner@example.com"), db=object())
 
-    principal = register.await_args.args[1]
-    assert principal.public_key == "ab" * 32 and register.await_args.args[2] is user
-    assert approve.await_args.args[1:] == (db_login, user)
+    assert calls == [("io.xconn.iam.principal.grant", ("owner@example.com", "ab" * 32, "laptop"))]
+    assert approve.await_args.args[1:] == (db_login, "owner@example.com")
+
+
+@pytest.mark.asyncio
+async def test_cli_login_is_not_approved_when_the_grant_fails(monkeypatch):
+    approve = AsyncMock()
+
+    class Call:
+        def __init__(self, uri):
+            pass
+
+        async def args(self, *args):
+            raise ApplicationError("io.xconn.error.principal_exists")
+
+    db_login = SimpleNamespace(public_key="ab" * 32, hostname="laptop")
+    monkeypatch.setattr(auth.cli_login_backend, "get_pending_cli_login_by_user_code", AsyncMock(return_value=db_login))
+    monkeypatch.setattr(auth.cli_login_backend, "approve_cli_login", approve)
+    monkeypatch.setattr(auth.component, "_session", SimpleNamespace(call=Call))
+
+    monkeypatch.setattr(auth.iam, "account_key", AsyncMock(return_value=None))
+    with pytest.raises(ApplicationError):
+        await cli_login_handler("approve")("abcd-efgh", SimpleNamespace(authid="owner@example.com"), db=object())
+    approve.assert_not_awaited()
+
+    # The key is the approver's already: an earlier approval granted it, then failed to record it.
+    monkeypatch.setattr(auth.iam, "account_key", AsyncMock(return_value=SimpleNamespace()))
+    await cli_login_handler("approve")("abcd-efgh", SimpleNamespace(authid="owner@example.com"), db=object())
+    approve.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -710,7 +734,7 @@ async def test_cli_login_answer_restarts_the_expiry(answer):
         async def commit(self):
             pass
 
-    args = (SimpleNamespace(id=1, email="x"),) if answer == "approve_cli_login" else ()
+    args = ("x@example.com",) if answer == "approve_cli_login" else ()
     await getattr(cli_login, answer)(DB(), SimpleNamespace(id=1), *args)
 
     [stmt] = statements
@@ -987,3 +1011,27 @@ async def test_share_site_may_delete_only_share_keys(monkeypatch):
     key.return_value = SimpleNamespace(share=True)
     await delete(rs, details, db=object())
     remove.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_only_signed_in_accounts_answer_cli_logins():
+    for name in ("get", "approve", "deny"):
+        session = RegistrationSession()
+        uri = f"com.deskconn.account.login.cli.{name}"
+        await register_async(session, uri, cli_login_handler(name))
+        details = {"caller_authid": "deskconn-cli", "caller_authrole": "xconnio:deskconn:app:cli"}
+        with pytest.raises(ApplicationError) as error:
+            await session.handlers[uri](Invocation(["abcd-efgh"], {}, details))
+        assert error.value.uri == "wamp.error.not_authorized"
+
+
+@pytest.mark.asyncio
+async def test_an_expired_key_can_log_in_again():
+    from deskconn import iam
+
+    statements = []
+    db = SimpleNamespace(
+        execute=AsyncMock(side_effect=lambda stmt: statements.append(stmt) or SimpleNamespace(first=lambda: None))
+    )
+    assert not await iam.key_exists(db, "AB" * 32)
+    assert "expires_at" in str(statements[0].compile())

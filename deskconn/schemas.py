@@ -246,7 +246,8 @@ CLILoginPurpose = Literal["login", "attach"]
 
 class CLILoginStart(BaseModel):
     public_key: PublicKeyHex
-    hostname: str = Field(min_length=1, max_length=255)
+    # The name its key gets: at most what the router's account service allows.
+    hostname: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
     # What the key is for, so the approval page can say: the CLI's login, or attaching a machine.
     purpose: CLILoginPurpose = "login"
 

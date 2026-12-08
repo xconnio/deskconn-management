@@ -5,7 +5,7 @@ from xconn.exception import ApplicationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from xconn.types import Depends, Result, CallDetails
 
-from deskconn import schemas, uris, helpers, models
+from deskconn import schemas, uris, helpers, models, iam
 from deskconn.database.database import get_database
 from deskconn.database.backend import user as user_backend
 from deskconn.database.backend import device as device_backend
@@ -16,6 +16,8 @@ from deskconn.database.backend import share as share_backend
 from deskconn.api.principal import create_and_notify_principal
 
 component = Component()
+# Accounts signed in with a key: the router signs in only verified ones.
+ROLE_ACCOUNT = "user:cryptosign"
 
 
 @component.register("com.deskconn.account.cra.verify", response_model=schemas.CRAUser)
@@ -185,7 +187,7 @@ async def start_cli_login(
     rs: schemas.CLILoginStart, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
 ):
     # Approving would fail on it: fail now rather than leave the login pending until it expires.
-    if await principal_backend.principal_exists_by_public_key(db, rs.public_key):
+    if await iam.key_exists(db, rs.public_key):
         raise ApplicationError(uris.ERROR_PRINCIPAL_EXISTS, "This key is already registered")
 
     await cli_login_backend.delete_expired_cli_logins(db)
@@ -212,20 +214,10 @@ async def start_cli_login(
     )
 
 
-async def verified_user(db: AsyncSession, authid: str) -> models.User:
-    db_user = await user_backend.get_user_by_email(db, authid)
-    if db_user is None:
-        raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{authid}' not found")
-
-    if not db_user.is_verified:
-        raise ApplicationError(uris.ERROR_USER_NOT_VERIFIED, f"User with authid '{authid}' is not verified")
-
-    return db_user
-
-
-@component.register("com.deskconn.account.login.cli.get", response_model=schemas.CLILoginGet)
-async def get_cli_login(user_code: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
-    await verified_user(db, details.authid)
+@component.register(
+    "com.deskconn.account.login.cli.get", response_model=schemas.CLILoginGet, allowed_roles=[ROLE_ACCOUNT]
+)
+async def get_cli_login(user_code: str, db: Annotated[AsyncSession, Depends(get_database)]):
     db_login = await cli_login_backend.get_pending_cli_login_by_user_code(db, user_code)
     if db_login is None:
         raise ApplicationError(uris.ERROR_CLI_LOGIN_NOT_FOUND, "This login request has expired or was already used")
@@ -233,24 +225,25 @@ async def get_cli_login(user_code: str, details: CallDetails, db: Annotated[Asyn
     return db_login
 
 
-@component.register("com.deskconn.account.login.cli.approve")
+@component.register("com.deskconn.account.login.cli.approve", allowed_roles=[ROLE_ACCOUNT])
 async def approve_cli_login(user_code: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
-    db_user = await verified_user(db, details.authid)
-
-    # Locked until the commit in create_and_notify_principal, which commits the approval and
-    # the key together: a second approval waits, then finds it no longer pending.
+    # Locked until approved: a second approval waits, then finds it no longer pending.
     db_login = await cli_login_backend.get_pending_cli_login_by_user_code(db, user_code, for_update=True)
     if db_login is None:
         raise ApplicationError(uris.ERROR_CLI_LOGIN_NOT_FOUND, "This login request has expired or was already used")
 
-    principal = schemas.PrincipalCreate(public_key=db_login.public_key)
-    await cli_login_backend.approve_cli_login(db, db_login, db_user)
-    await create_and_notify_principal(db, principal, db_user)
+    try:
+        await component.session.call(iam.GRANT).args(details.authid, db_login.public_key, db_login.hostname)
+    except ApplicationError as error:
+        # Granted by an approval that failed after: this one approves the key already there.
+        granted = error.uri == uris.ERROR_PRINCIPAL_EXISTS
+        if not granted or await iam.account_key(db, details.authid, db_login.public_key) is None:
+            raise
+    await cli_login_backend.approve_cli_login(db, db_login, details.authid)
 
 
-@component.register("com.deskconn.account.login.cli.deny")
-async def deny_cli_login(user_code: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
-    await verified_user(db, details.authid)
+@component.register("com.deskconn.account.login.cli.deny", allowed_roles=[ROLE_ACCOUNT])
+async def deny_cli_login(user_code: str, db: Annotated[AsyncSession, Depends(get_database)]):
     db_login = await cli_login_backend.get_pending_cli_login_by_user_code(db, user_code, for_update=True)
     if db_login is None:
         raise ApplicationError(uris.ERROR_CLI_LOGIN_NOT_FOUND, "This login request has expired or was already used")
@@ -272,9 +265,9 @@ async def poll_cli_login(device_code: str, db: Annotated[AsyncSession, Depends(g
     if db_login.status == models.CLILoginStatus.denied:
         return schemas.CLILoginPoll(status="denied")
 
-    principal = await principal_backend.get_user_principal(db, db_login.public_key, db_login.user)
+    principal = await iam.account_key(db, db_login.email, db_login.public_key)
     # Removed since it was approved: there is nothing left to sign in with.
     if principal is None:
         return schemas.CLILoginPoll(status="expired")
 
-    return schemas.CLILoginPoll(status="approved", authid=db_login.user.email, expires_at=principal.expires_at)
+    return schemas.CLILoginPoll(status="approved", authid=db_login.email, expires_at=principal.expires_at)

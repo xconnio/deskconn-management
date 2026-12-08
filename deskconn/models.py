@@ -80,7 +80,6 @@ class User(Base):
     devices = relationship("Device", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
     desktops = relationship("Desktop", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
     principals = relationship("Principal", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
-    cli_logins = relationship("CLILogin", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
 
     desktop_user_accesses = relationship(
         "DesktopUserAccess", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
@@ -225,8 +224,8 @@ class CLILogin(Base):
     # The WAMP session that started it: one pending login per session.
     session_id = mapped_column(BigInteger, nullable=False)
 
-    user_id = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    user = relationship("User", back_populates="cli_logins", passive_deletes=True)
+    # The account that approved it.
+    email = mapped_column(Text)
 
 
 class Share(Base):

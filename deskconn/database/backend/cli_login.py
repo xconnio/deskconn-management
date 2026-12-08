@@ -1,6 +1,5 @@
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from deskconn import helpers, models, schemas
 
@@ -41,29 +40,25 @@ async def get_pending_cli_login_by_user_code(
 
 
 async def get_cli_login_by_device_code(db: AsyncSession, device_code: str) -> models.CLILogin | None:
-    stmt = (
-        select(models.CLILogin)
-        .where(models.CLILogin.device_code_hash == helpers.hash_device_code(device_code))
-        .options(selectinload(models.CLILogin.user))
-    )
+    stmt = select(models.CLILogin).where(models.CLILogin.device_code_hash == helpers.hash_device_code(device_code))
     result = await db.execute(stmt)
 
     return result.scalar()
 
 
-async def approve_cli_login(db: AsyncSession, db_login: models.CLILogin, user: models.User) -> None:
-    # Not committed here: the approval is committed together with the key it registers. The
-    # expiry restarts so the CLI gets a full window to collect the answer.
+async def approve_cli_login(db: AsyncSession, db_login: models.CLILogin, email: str) -> None:
+    # The expiry restarts so the CLI gets a full window to collect the answer.
     stmt = (
         update(models.CLILogin)
         .where(models.CLILogin.id == db_login.id)
         .values(
             status=models.CLILoginStatus.approved,
-            user_id=user.id,
+            email=email,
             expires_at=helpers.cli_login_expires_at(),
         )
     )
     await db.execute(stmt)
+    await db.commit()
 
 
 async def deny_cli_login(db: AsyncSession, db_login: models.CLILogin) -> None:
