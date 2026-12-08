@@ -31,7 +31,8 @@ async def test_share_recipient_joins_desktop_realm_as_share_guest(monkeypatch):
     user = SimpleNamespace(id="user-id", email="A@example.com", is_verified=True)
     desktop = SimpleNamespace(id="desktop-id", realm="realm-1")
     monkeypatch.setattr(auth.user_backend, "get_user_by_email", AsyncMock(return_value=user))
-    monkeypatch.setattr(auth.principal_backend, "user_principal_exists", AsyncMock(return_value=True))
+    principal = SimpleNamespace(share=False)
+    monkeypatch.setattr(auth.principal_backend, "get_valid_user_principal", AsyncMock(return_value=principal))
     monkeypatch.setattr(auth.desktop_backend, "get_desktop_by_realm", AsyncMock(return_value=desktop))
     has_access = AsyncMock(return_value=False)
     monkeypatch.setattr(auth.desktop_backend, "has_desktop_access", has_access)
@@ -55,6 +56,18 @@ async def test_share_recipient_joins_desktop_realm_as_share_guest(monkeypatch):
     monkeypatch.setattr(auth, "desktop_access_role", AsyncMock(return_value="user:member"))
     result = await verify(Invocation([user.email, "ab" * 32, "realm-1"], {}, {}))
     assert result.args[0]["authrole"] == "user:member"
+
+    # The share site's key: never the user's own roles, on the machine or the account.
+    principal.share = True
+    recipient.return_value = True
+    result = await verify(Invocation([user.email, "ab" * 32, "realm-1"], {}, {}))
+    assert result.args[0]["authrole"] == helpers.ROLE_SHARE_GUEST
+    result = await verify(Invocation([user.email, "ab" * 32, helpers.CLOUD_REALM], {}, {}))
+    assert result.args[0]["authrole"] == helpers.ROLE_SHARE_USER
+    recipient.return_value = False
+    with pytest.raises(ApplicationError) as error:
+        await verify(Invocation([user.email, "ab" * 32, "realm-1"], {}, {}))
+    assert error.value.uri == uris.ERROR_USER_NOT_AUTHORIZED
 
 
 @pytest.mark.asyncio

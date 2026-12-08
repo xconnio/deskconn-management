@@ -902,7 +902,10 @@ async def test_share_principal_is_for_verified_users_only(monkeypatch):
     add = principal.component.procedures["com.deskconn.account.share.principal.add"]
     expires = helpers.utcnow()
     register = AsyncMock(return_value=SimpleNamespace(expires_at=expires))
-    monkeypatch.setattr(principal, "create_and_notify_principal", register)
+    monkeypatch.setattr(principal.principal_backend, "create_principal", register)
+    monkeypatch.setattr(principal.principal_backend, "principal_exists_by_public_key", AsyncMock(return_value=False))
+    notify = AsyncMock()
+    monkeypatch.setattr(principal, "create_and_notify_principal", notify)
 
     user = SimpleNamespace(id=1, email="a@example.com", is_verified=False)
     monkeypatch.setattr(principal.user_backend, "get_user_by_email", AsyncMock(return_value=user))
@@ -913,3 +916,35 @@ async def test_share_principal_is_for_verified_users_only(monkeypatch):
     user.is_verified = True
     assert await add("a@example.com", "ab" * 32, db=object()) == {"expires_at": expires.isoformat()}
     assert register.await_args.args[1].public_key == "ab" * 32 and register.await_args.args[2] is user
+    # A share site key, kept from the user's machines.
+    assert register.await_args.kwargs == {"share": True}
+    notify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_share_site_may_delete_only_share_keys(monkeypatch):
+    delete = principal.component.procedures["com.deskconn.account.principal.delete"]
+    user = SimpleNamespace(id=1, email="a@example.com")
+    monkeypatch.setattr(principal.user_backend, "get_user_by_email", AsyncMock(return_value=user))
+    monkeypatch.setattr(principal.desktop_backend, "get_user_desktops", AsyncMock(return_value=[]))
+    remove = AsyncMock()
+    monkeypatch.setattr(principal.principal_backend, "delete_principal", remove)
+    key = AsyncMock(return_value=SimpleNamespace(share=False))
+    monkeypatch.setattr(principal.principal_backend, "get_user_principal", key)
+    rs = principal.schemas.PrincipalCreate(public_key="ab" * 32)
+    details = SimpleNamespace(authid=user.email, authrole=helpers.ROLE_SHARE_USER)
+
+    # The account's own login key: not the share site's to remove.
+    with pytest.raises(ApplicationError) as error:
+        await delete(rs, details, db=object())
+    assert error.value.uri == uris.ERROR_USER_NOT_AUTHORIZED
+    remove.assert_not_awaited()
+
+    key.return_value = None
+    with pytest.raises(ApplicationError):
+        await delete(rs, details, db=object())
+    remove.assert_not_awaited()
+
+    key.return_value = SimpleNamespace(share=True)
+    await delete(rs, details, db=object())
+    remove.assert_awaited_once()
