@@ -73,13 +73,15 @@ SELECT format(
     :'account_service_db_user'
 ) \gexec
 
+-- The router's accounts (xconn-iam): its own schema, which the account service only reads
+-- and refers to.
 SELECT format('GRANT CONNECT ON DATABASE %I TO %I', 'deskconn_account_service', :'router_db_user') \gexec
-SELECT format('GRANT USAGE ON SCHEMA %I TO %I', 'deskconn', :'router_db_user') \gexec
-SELECT format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO %I', 'deskconn', :'router_db_user') \gexec
+SELECT format('CREATE SCHEMA IF NOT EXISTS iam AUTHORIZATION %I', :'router_db_user') \gexec
+SELECT format('GRANT USAGE ON SCHEMA iam TO %I', :'account_service_db_user') \gexec
+SELECT format('GRANT SELECT, REFERENCES ON ALL TABLES IN SCHEMA iam TO %I', :'account_service_db_user') \gexec
 SELECT format(
-    'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT SELECT ON TABLES TO %I',
-    :'account_service_db_user',
-    'deskconn',
-    :'router_db_user'
+    'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA iam GRANT SELECT, REFERENCES ON TABLES TO %I',
+    :'router_db_user',
+    :'account_service_db_user'
 ) \gexec
 SQL

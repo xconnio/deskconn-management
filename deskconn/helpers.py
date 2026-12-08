@@ -3,7 +3,6 @@ import os
 import base64
 import secrets
 import hashlib
-import threading
 from typing import Tuple, Any
 from datetime import datetime, timezone, timedelta
 
@@ -204,8 +203,7 @@ def send_template_email(to: str, template: str, variables: dict[str, str | int])
         "template": {"id": template, "variables": variables},
     }
 
-    thread = threading.Thread(target=send_email, args=(params,))
-    thread.start()
+    send_email(params)
 
 
 def send_email(params: resend.Emails.SendParams) -> None:
@@ -214,10 +212,7 @@ def send_email(params: resend.Emails.SendParams) -> None:
         print(f"[X_DEBUG] {params['template']['id']} email to {params['to']}: {params['template']['variables']}")
         print("-------------------------------------")
         return
-    try:
-        resend.Emails.send(params)
-    except Exception as e:
-        print("Failed to send email, reason:", e)
+    resend.Emails.send(params)
 
 
 async def call_cloud_router_rpc(session: AsyncSession, uri: str, args: list[Any], error_message: str) -> None:
