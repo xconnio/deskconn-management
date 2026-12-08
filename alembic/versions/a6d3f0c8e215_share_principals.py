@@ -19,8 +19,12 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     # Existing share site keys can't be told apart: they stay full keys until they expire (a month).
-    op.add_column("principals", sa.Column("share", sa.Boolean(), server_default=sa.false(), nullable=False))
+    op.add_column(
+        "principals",
+        sa.Column("share", sa.Boolean(), server_default=sa.false(), nullable=False),
+        schema="deskconn",
+    )
 
 
 def downgrade() -> None:
-    op.drop_column("principals", "share")
+    op.drop_column("principals", "share", schema="deskconn")
