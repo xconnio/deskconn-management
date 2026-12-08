@@ -108,6 +108,8 @@ class Principal(Base):
 
     created_at = mapped_column(DateTime(timezone=True), default=helpers.utcnow)
     expires_at = mapped_column(DateTime(timezone=True), nullable=False)
+    # The share site's key (deskconn-share): it may only open shares, never act for the account.
+    share = mapped_column(Boolean, nullable=False, default=False, server_default="false")
 
     user_id = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     user = relationship("User", back_populates="principals", passive_deletes=True)

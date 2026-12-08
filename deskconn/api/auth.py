@@ -68,15 +68,19 @@ async def verify_cryptosign(
         if not db_user.is_verified:
             raise ApplicationError(uris.ERROR_USER_NOT_VERIFIED, f"User with authid '{authid}' is not verified")
 
-        if not await principal_backend.user_principal_exists(db, public_key, db_user):
+        db_principal = await principal_backend.get_valid_user_principal(db, public_key, db_user)
+        if db_principal is None:
             db_device = await device_backend.get_device_by_public_key(db, public_key, db_user.id)
             if db_device is None:
                 raise ApplicationError(
                     uris.ERROR_NOT_FOUND, f"Device/Principal with public key '{public_key}' not found"
                 )
 
-        authrole = helpers.ROLE_CRYPTOSIGN_USER
-        if realm != helpers.CLOUD_REALM:
+        if db_principal is not None and db_principal.share:
+            authrole = await share_site_role(db, authid, realm, db_user)
+        elif realm == helpers.CLOUD_REALM:
+            authrole = helpers.ROLE_CRYPTOSIGN_USER
+        else:
             authrole = await desktop_realm_role(db, authid, realm, db_user)
     else:
         db_desktop = await desktop_backend.get_desktop_by_public_key(db, authid, public_key)
@@ -146,6 +150,20 @@ async def desktop_realm_role(db: AsyncSession, authid: str, realm: str, user: mo
         return await desktop_access_role(db, realm, user)
 
     if await share_backend.can_open_desktop_share(db, db_desktop.id, user.email):
+        return helpers.ROLE_SHARE_GUEST
+
+    raise ApplicationError(
+        uris.ERROR_USER_NOT_AUTHORIZED, f"User with authid '{authid}' is not authorized to access desktop"
+    )
+
+
+async def share_site_role(db: AsyncSession, authid: str, realm: str, user: models.User) -> str:
+    """The share site's key: user:share on com.deskconn, share:guest on a machine it may download from."""
+    if realm == helpers.CLOUD_REALM:
+        return helpers.ROLE_SHARE_USER
+
+    db_desktop = await desktop_backend.get_desktop_by_realm(db, realm)
+    if db_desktop is not None and await share_backend.can_open_desktop_share(db, db_desktop.id, user.email):
         return helpers.ROLE_SHARE_GUEST
 
     raise ApplicationError(

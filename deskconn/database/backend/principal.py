@@ -4,8 +4,10 @@ from sqlalchemy import select, exists, Sequence, delete
 from deskconn import models, schemas, helpers
 
 
-async def create_principal(db: AsyncSession, data: schemas.PrincipalCreate, user: models.User) -> models.Principal:
-    db_principal = models.Principal(**data.model_dump(), user_id=user.id)
+async def create_principal(
+    db: AsyncSession, data: schemas.PrincipalCreate, user: models.User, share: bool = False
+) -> models.Principal:
+    db_principal = models.Principal(**data.model_dump(), user_id=user.id, share=share)
     db.add(db_principal)
     await db.commit()
     await db.refresh(db_principal)
@@ -63,13 +65,13 @@ async def get_user_principal(db: AsyncSession, public_key: str, user: models.Use
     return result.scalar()
 
 
-async def user_principal_exists(db: AsyncSession, public_key: str, user: models.User) -> bool:
-    stmt = select(
-        exists()
+async def get_valid_user_principal(db: AsyncSession, public_key: str, user: models.User) -> models.Principal | None:
+    stmt = (
+        select(models.Principal)
         .where(models.Principal.public_key == public_key)
         .where(models.Principal.user_id == user.id)
         .where(models.Principal.expires_at > helpers.utcnow())
     )
     result = await db.execute(stmt)
 
-    return bool(result.scalar())
+    return result.scalar()

@@ -206,6 +206,7 @@ class PrincipalGet(PrincipalCreate):
     id: UUIDStr
     created_at: DateTimeStr
     expires_at: DateTimeStr
+    share: bool = False
 
 
 class DesktopBasicGet(BaseModel):

@@ -344,6 +344,7 @@ async def get_desktop_access_public_keys(db: AsyncSession, desktop_id: UUID) -> 
         .join(base_users, models.Principal.user_id == base_users.c.user_id)
         .join(models.User, models.User.id == models.Principal.user_id)
         .where(models.Principal.expires_at > func.now())
+        .where(models.Principal.share.is_(False))
     )
 
     device_query = (

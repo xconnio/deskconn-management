@@ -36,6 +36,8 @@ ROLE_USER_DESKTOP = "user:{role}"
 ROLE_DESKTOP = "xconnio:deskconn:desktop:{authid}"
 # A recipient of a share on a desktop, there only to download it (deskconn-share).
 ROLE_SHARE_GUEST = "share:guest"
+# The share site's key on com.deskconn: it may only look up shares (deskconn-share).
+ROLE_SHARE_USER = "user:share"
 OTP_LENGTH = 6
 OTP_EXPIRY_MINUTES = 5
 OTP_COOLDOWN_SECONDS = 60

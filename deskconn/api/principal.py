@@ -47,7 +47,13 @@ async def add_share_principal(email: str, public_key: str, db: Annotated[AsyncSe
     if db_user is None or not db_user.is_verified:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"No verified user with email '{email}'")
 
-    principal = await create_and_notify_principal(db, schemas.PrincipalCreate(public_key=public_key), db_user)
+    if await principal_backend.principal_exists_by_public_key(db, public_key):
+        raise ApplicationError(uris.ERROR_PRINCIPAL_EXISTS, f"Principal with public key '{public_key}' already exists")
+
+    # Not sent to the user's machines: it opens shares only, which share.authorize checks itself.
+    principal = await principal_backend.create_principal(
+        db, schemas.PrincipalCreate(public_key=public_key), db_user, share=True
+    )
     return {"expires_at": principal.expires_at.isoformat()}
 
 
@@ -95,6 +101,12 @@ async def delete(rs: schemas.PrincipalCreate, details: CallDetails, db: Annotate
     db_user = await user_backend.get_user_by_email(db, details.authid)
     if db_user is None:
         raise ApplicationError(uris.ERROR_USER_NOT_FOUND, f"User with authid '{details.authid}' not found")
+
+    # The share site signing out: it may remove share site keys, not the account's others.
+    if details.authrole == helpers.ROLE_SHARE_USER:
+        db_principal = await principal_backend.get_user_principal(db, rs.public_key, db_user)
+        if db_principal is None or not db_principal.share:
+            raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "The share site may only remove its own keys")
 
     await principal_backend.delete_principal(db, rs, db_user)
 
