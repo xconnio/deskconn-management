@@ -75,6 +75,16 @@ async def verify_user(db: AsyncSession, db_user: models.User) -> None:
 
 
 async def generate_and_save_otp(db: AsyncSession, db_user: models.User, purpose: str) -> models.User:
+    review_code = helpers.REVIEW_ACCOUNTS.get(db_user.email)
+    if review_code is not None:
+        # Nothing is sent, so there is nothing to rate limit.
+        db_user.otp_hash = helpers.hash_otp(review_code)
+        db_user.otp_expires_at = helpers.otp_expiry_time()
+        db_user.otp_purpose = purpose
+        db_user.otp_verify_attempts = 0
+        await db.commit()
+        return db_user
+
     now = helpers.utcnow()
 
     last_sent_at = db_user.otp_last_sent_at

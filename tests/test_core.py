@@ -289,6 +289,45 @@ async def test_otp_is_consumed_after_successful_verification():
     assert error.value.uri == uris.ERROR_USER_OTP_INVALID
 
 
+@pytest.mark.asyncio
+async def test_review_account_gets_its_fixed_code_without_email_or_limits(monkeypatch):
+    from deskconn.database.backend import user as user_backend
+
+    monkeypatch.setattr(helpers, "REVIEW_ACCOUNTS", {"review@example.com": "246810"})
+    sent = []
+    monkeypatch.setattr(helpers, "send_user_verification_email", lambda *args: sent.append(args))
+
+    db = SimpleNamespace(commit=AsyncMock())
+    # Within the cooldown and past the send cap: a reviewer may sign in again right away.
+    record = SimpleNamespace(
+        id=1,
+        email="review@example.com",
+        otp_last_sent_at=helpers.utcnow(),
+        otp_window_started_at=helpers.utcnow(),
+        otp_send_count=helpers.OTP_MAX_SENDS_PER_WINDOW,
+        otp_verify_attempts=3,
+    )
+    await user_backend.generate_and_save_otp(db, record, helpers.OTP_PURPOSE_LOGIN)
+    assert sent == []
+
+    await user_backend.verify_otp(db, record, "246810", helpers.OTP_PURPOSE_LOGIN)
+    assert record.otp_hash is None
+
+
+@pytest.mark.parametrize("value", ["review@example.com", "review@example.com:12345", "review@example.com:abcdef"])
+def test_review_accounts_need_an_email_and_a_six_digit_code(value):
+    with pytest.raises(ValueError):
+        helpers.parse_review_accounts(value)
+
+
+def test_review_accounts_parse():
+    assert helpers.parse_review_accounts(" a@example.com:123456, b@example.com:654321,") == {
+        "a@example.com": "123456",
+        "b@example.com": "654321",
+    }
+    assert helpers.parse_review_accounts("") == {}
+
+
 def test_otp_user_lookup_locks_the_row():
     from sqlalchemy.dialects import postgresql
     from deskconn.database.backend import user as user_backend

@@ -76,6 +76,27 @@ if not X_DEBUG:
     resend.api_key = RESEND_API_KEY
 
 
+def parse_review_accounts(value: str) -> dict[str, str]:
+    """Parses 'email:code,email:code' into {email: code}."""
+    accounts = {}
+    for entry in value.split(","):
+        entry = entry.strip()
+        if entry == "":
+            continue
+
+        email, sep, code = entry.rpartition(":")
+        if sep == "" or email == "" or not code.isdigit() or len(code) != OTP_LENGTH:
+            raise ValueError(f"'DESKCONN_REVIEW_ACCOUNTS' entry {entry!r} must be email:<{OTP_LENGTH} digit code>")
+        accounts[email] = code
+
+    return accounts
+
+
+# Accounts that sign in with a fixed code instead of an emailed one, for app store reviewers
+# who cannot receive the account's email.
+REVIEW_ACCOUNTS = parse_review_accounts(os.getenv("DESKCONN_REVIEW_ACCOUNTS", ""))
+
+
 def utcnow():
     return datetime.now(timezone.utc)
 
