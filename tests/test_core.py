@@ -8,7 +8,7 @@ from xconn.requests import RegisterRequest
 from xconn.types import Invocation
 
 from main import app
-from deskconn import helpers, uris
+from deskconn import helpers, router, uris
 from deskconn.api import auth
 
 
@@ -83,7 +83,7 @@ async def test_cli_login_start_keeps_the_code_out_of_the_link(monkeypatch):
         created.append(data)
         return SimpleNamespace(user_code=data.user_code)
 
-    monkeypatch.setattr(auth.iam, "key_exists", AsyncMock(return_value=False))
+    monkeypatch.setattr(auth, "live_key", AsyncMock(return_value=None))
     monkeypatch.setattr(auth.cli_login_backend, "delete_expired_cli_logins", AsyncMock())
     monkeypatch.setattr(auth.cli_login_backend, "create_cli_login", create_cli_login)
 
@@ -101,7 +101,7 @@ async def test_cli_login_start_keeps_the_code_out_of_the_link(monkeypatch):
 async def test_cli_login_start_rejects_a_registered_key(monkeypatch):
     from deskconn import schemas
 
-    monkeypatch.setattr(auth.iam, "key_exists", AsyncMock(return_value=True))
+    monkeypatch.setattr(auth, "live_key", AsyncMock(return_value=object()))
     rs = schemas.CLILoginStart(public_key="ab" * 32, hostname="laptop")
     with pytest.raises(ApplicationError) as e:
         await cli_login_handler("start")(rs, SimpleNamespace(session_id=7), db=object())
@@ -131,8 +131,8 @@ async def test_cli_login_poll(monkeypatch, status, expires_in, key_exists, answe
         email="owner@example.com",
     )
     monkeypatch.setattr(auth.cli_login_backend, "get_cli_login_by_device_code", AsyncMock(return_value=db_login))
-    principal = SimpleNamespace(expires_at=None) if key_exists else None
-    monkeypatch.setattr(auth.iam, "account_key", AsyncMock(return_value=principal))
+    key = SimpleNamespace(expires_at=None) if key_exists else None
+    monkeypatch.setattr(auth, "live_key", AsyncMock(return_value=key))
 
     for _ in range(2):  # asking again, after a lost reply, gets the same answer
         result = await cli_login_handler("poll")("device-code", db=object())
@@ -149,52 +149,45 @@ async def test_cli_login_unknown_device_code_is_expired(monkeypatch):
 async def test_cli_login_approve_grants_the_started_key(monkeypatch):
     db_login = SimpleNamespace(public_key="ab" * 32, hostname="laptop")
     approve = AsyncMock()
-    calls = []
-
-    class Call:
-        def __init__(self, uri):
-            self.uri = uri
-
-        async def args(self, *args):
-            calls.append((self.uri, args))
-
+    grant = AsyncMock()
     monkeypatch.setattr(auth.cli_login_backend, "get_pending_cli_login_by_user_code", AsyncMock(return_value=db_login))
     monkeypatch.setattr(auth.cli_login_backend, "approve_cli_login", approve)
-    monkeypatch.setattr(auth.component, "_session", SimpleNamespace(call=Call))
+    monkeypatch.setattr(auth.component, "_session", session := object())
+    monkeypatch.setattr(router, "grant", grant)
 
     await cli_login_handler("approve")("abcd-efgh", SimpleNamespace(authid="owner@example.com"), db=object())
 
-    assert calls == [("io.xconn.iam.principal.grant", ("owner@example.com", "ab" * 32, "laptop"))]
+    grant.assert_awaited_once_with(session, "owner@example.com", "ab" * 32, "laptop")
     assert approve.await_args.args[1:] == (db_login, "owner@example.com")
 
 
 @pytest.mark.asyncio
 async def test_cli_login_is_reopened_when_the_grant_fails(monkeypatch):
     reopen = AsyncMock()
-
-    class Call:
-        def __init__(self, uri):
-            pass
-
-        async def args(self, *args):
-            raise ApplicationError("io.xconn.error.principal_exists")
-
     db_login = SimpleNamespace(public_key="ab" * 32, hostname="laptop")
     monkeypatch.setattr(auth.cli_login_backend, "get_pending_cli_login_by_user_code", AsyncMock(return_value=db_login))
     monkeypatch.setattr(auth.cli_login_backend, "approve_cli_login", AsyncMock(return_value=True))
     monkeypatch.setattr(auth.cli_login_backend, "reopen_cli_login", reopen)
-    monkeypatch.setattr(auth.component, "_session", SimpleNamespace(call=Call))
+    monkeypatch.setattr(auth.component, "_session", object())
+    grant = AsyncMock(side_effect=ApplicationError("io.xconn.error.principal_exists"))
+    monkeypatch.setattr(router, "grant", grant)
 
-    monkeypatch.setattr(auth.iam, "account_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(auth, "live_key", AsyncMock(return_value=None))
     with pytest.raises(ApplicationError):
         await cli_login_handler("approve")("abcd-efgh", SimpleNamespace(authid="owner@example.com"), db=object())
     reopen.assert_awaited_once()
 
     # The key is the approver's already: an earlier approval granted it, and its reply got lost.
     reopen.reset_mock()
-    monkeypatch.setattr(auth.iam, "account_key", AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(auth, "live_key", AsyncMock(return_value=SimpleNamespace()))
     await cli_login_handler("approve")("abcd-efgh", SimpleNamespace(authid="owner@example.com"), db=object())
     reopen.assert_not_awaited()
+
+    # Unable to check: put back all the same.
+    monkeypatch.setattr(auth, "live_key", AsyncMock(side_effect=ApplicationError("wamp.error.canceled")))
+    with pytest.raises(ApplicationError):
+        await cli_login_handler("approve")("abcd-efgh", SimpleNamespace(authid="owner@example.com"), db=object())
+    reopen.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -247,12 +240,24 @@ async def test_only_signed_in_accounts_answer_cli_logins():
 
 
 @pytest.mark.asyncio
-async def test_an_expired_key_can_log_in_again():
-    from deskconn import iam
+async def test_only_a_live_key_of_the_account_counts(monkeypatch):
+    from datetime import timedelta
 
-    statements = []
-    db = SimpleNamespace(
-        execute=AsyncMock(side_effect=lambda stmt: statements.append(stmt) or SimpleNamespace(first=lambda: None))
-    )
-    assert not await iam.key_exists(db, "AB" * 32)
-    assert "expires_at" in str(statements[0].compile())
+    monkeypatch.setattr(auth.component, "_session", object())
+    keys = {
+        "aa" * 32: router.Key(email="a@example.com", public_key="aa" * 32, expires_at=None, role=None),
+        "bb" * 32: router.Key(
+            email="a@example.com", public_key="bb" * 32, expires_at=helpers.utcnow() - timedelta(minutes=1), role=None
+        ),
+    }
+
+    async def key(_, public_key):
+        return keys.get(public_key.lower())
+
+    monkeypatch.setattr(router, "key", key)
+    assert await auth.live_key("AA" * 32) is keys["aa" * 32]
+    assert await auth.live_key("aa" * 32, "A@example.com") is keys["aa" * 32]
+    assert await auth.live_key("aa" * 32, "b@example.com") is None
+    # An expired key can log in again: it's granted anew.
+    assert await auth.live_key("bb" * 32) is None
+    assert await auth.live_key("cc" * 32) is None

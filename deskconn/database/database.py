@@ -12,8 +12,8 @@ DATABASE_URL = os.getenv("DESKCONN_DATABASE_URL", None)
 if DATABASE_URL is None or DATABASE_URL == "":
     raise ValueError("'DESKCONN_DATABASE_URL' missing in environment variables.")
 
-# The tables' schemas on Postgres. SQLite has none: the router's tables and these share one file.
-SCHEMAS = ("deskconn", "share", "iam")
+# The tables' schemas on Postgres. SQLite has none.
+SCHEMAS = ("deskconn", "share")
 
 
 def is_sqlite(url: str) -> bool:
@@ -28,7 +28,7 @@ def make_engine(url: str, **kwargs) -> AsyncEngine:
     if not is_sqlite(url):
         return create_async_engine(url, **kwargs)
 
-    # The router writes the same file: wait for its writes rather than fail.
+    # Wait for another connection's write rather than fail.
     engine = create_async_engine(
         url,
         connect_args={"timeout": 30},

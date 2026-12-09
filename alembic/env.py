@@ -5,7 +5,7 @@ from alembic import context
 from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 
-from deskconn import iam, models
+from deskconn import models
 from deskconn.share import models as share_models  # noqa: F401 (its tables)
 from deskconn.models import DESKCONN_SCHEMA
 from deskconn.database.database import DATABASE_URL, is_sqlite, make_engine, schema_map
@@ -14,8 +14,7 @@ config = context.config
 
 config.set_main_option("sqlalchemy.url", DATABASE_URL)
 SQLITE = is_sqlite(DATABASE_URL)
-# On SQLite, autogenerate can't match the models' schemas: it would drop the router's tables and
-# add these again.
+# On SQLite, autogenerate can't match the models' schemas: it would drop the tables and add them again.
 if SQLITE and getattr(config.cmd_opts, "autogenerate", False):
     raise SystemExit("Generate migrations against Postgres: set DESKCONN_DATABASE_URL to one.")
 # SQLite has no schemas: the version table and the rest go in the file's one namespace.
@@ -29,8 +28,8 @@ target_metadata = models.Base.metadata
 
 
 def include_object(object, name, type_, reflected, compare_to) -> bool:
-    # The router migrates its own tables.
-    return not (type_ == "table" and (object.schema == iam.SCHEMA or (reflected and compare_to is None)))
+    # Leaves alone tables these models don't know.
+    return not (type_ == "table" and reflected and compare_to is None)
 
 
 def run_migrations_offline() -> None:

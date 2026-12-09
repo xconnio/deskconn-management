@@ -4,11 +4,12 @@ from xconn.exception import ApplicationError
 from xconn.types import Invocation
 
 from deskconn import helpers
+from deskconn import router
 from deskconn.api import email
 from tests.test_core import RegistrationSession
 
 URI = "com.deskconn.email.send"
-IAM = {"caller_authrole": email.IAM_AUTHROLE}
+IAM = {"caller_authrole": router.ROLE}
 
 
 async def handler():

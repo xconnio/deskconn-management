@@ -5,45 +5,16 @@ from uuid import UUID
 from sqlalchemy import delete, exists, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, joinedload
+from sqlalchemy.orm import aliased
 from xconn.exception import ApplicationError
 
-from deskconn import iam
+from deskconn import router
 from deskconn.share import helpers, models, schemas, uris
 
 
-def select_shares():
-    """Shares with owner and desktop loaded, and whether the owner may still share from it."""
-    owner_can_share = exists().where(
-        iam.Access.resource_id == models.Share.desktop_id,
-        iam.Access.account_id == models.Share.owner_id,
-        iam.Access.role.in_(helpers.SHARING_ROLES),
-    )
-    return select(models.Share, owner_can_share).options(
-        joinedload(models.Share.owner, innerjoin=True), joinedload(models.Share.desktop, innerjoin=True)
-    )
-
-
-def with_owner_can_share(rows) -> list[models.Share]:
-    shares = []
-    for db_share, owner_can_share in rows:
-        db_share.owner_can_share = owner_can_share
-        shares.append(db_share)
-
-    return shares
-
-
 async def get_share(db: AsyncSession, share_id: str) -> models.Share | None:
-    stmt = select_shares().where(models.Share.id == share_id)
-    result = await db.execute(stmt)
-
-    row = result.one_or_none()
-    if row is None:
-        return None
-
-    db_share, owner_can_share = row
-    db_share.owner_can_share = owner_can_share
-    return db_share
+    result = await db.execute(select(models.Share).where(models.Share.id == share_id))
+    return result.scalar_one_or_none()
 
 
 async def lock_share(db: AsyncSession, db_share: models.Share) -> None:
@@ -54,16 +25,6 @@ async def lock_share(db: AsyncSession, db_share: models.Share) -> None:
     await db.refresh(db_share)
 
 
-async def get_machine_share(db: AsyncSession, share_id: str, machine_authid: str) -> models.Share:
-    """The share, locked, when it is served by this machine."""
-    db_share = await get_share(db, share_id)
-    if db_share is None or db_share.desktop.authid != machine_authid:
-        raise ApplicationError(uris.ERROR_SHARE_NOT_FOUND, f"Share with id '{share_id}' not found")
-
-    await lock_share(db, db_share)
-    return db_share
-
-
 async def share_exists(db: AsyncSession, share_id: str) -> bool:
     stmt = select(exists().where(models.Share.id == share_id))
     result = await db.execute(stmt)
@@ -72,9 +33,17 @@ async def share_exists(db: AsyncSession, share_id: str) -> bool:
 
 
 async def create_share(
-    db: AsyncSession, data: schemas.ShareCreate, user: iam.Account, desktop: iam.Resource
+    db: AsyncSession, data: schemas.ShareCreate, owner: router.Account, machine: router.Machine
 ) -> models.Share:
-    db_share = models.Share(**data.model_dump(exclude={"desktop_authid"}), owner_id=user.id, desktop_id=desktop.id)
+    db_share = models.Share(
+        **data.model_dump(exclude={"desktop_authid"}),
+        owner_id=owner.id,
+        owner_email=owner.email,
+        desktop_id=machine.id,
+        # As the machine signs in, which the router's lookup may have tidied the caller's up to.
+        desktop_authid=machine.authid,
+        desktop_realm=machine.realm,
+    )
     db.add(db_share)
     try:
         await db.commit()
@@ -119,16 +88,26 @@ async def purge_shares(db: AsyncSession, owner_id: UUID, before: datetime) -> No
     await db.execute(stmt)
 
 
-async def list_owned_shares(db: AsyncSession, user_id: UUID) -> list[models.Share]:
-    stmt = select_shares().where(models.Share.owner_id == user_id).order_by(models.Share.created_at.desc())
+async def list_owned_shares(db: AsyncSession, user_id: UUID) -> Sequence[models.Share]:
+    stmt = select(models.Share).where(models.Share.owner_id == user_id).order_by(models.Share.created_at.desc())
     result = await db.execute(stmt)
 
-    return with_owner_can_share(result.all())
+    return result.scalars().all()
+
+
+async def delete_owned_shares(db: AsyncSession, owner_id: UUID) -> None:
+    """Deletes a deleted account's shares, in the caller's transaction."""
+    await db.execute(delete(models.Share).where(models.Share.owner_id == owner_id))
+
+
+async def delete_machine_shares(db: AsyncSession, desktop_id: UUID) -> None:
+    """Deletes a deleted machine's shares, in the caller's transaction."""
+    await db.execute(delete(models.Share).where(models.Share.desktop_id == desktop_id))
 
 
 async def forget_recipient(db: AsyncSession, email: str) -> None:
     """Takes a deleted account's email out of shares, revoking those sent only to it, so whoever
-    signs up with it later doesn't get them."""
+    signs up with it later doesn't get them. In the caller's transaction."""
     others = aliased(models.Recipient)
     shared_with_others = (
         select(others.share_id).where(others.share_id == models.Recipient.share_id, others.email != email).exists()
@@ -141,33 +120,34 @@ async def forget_recipient(db: AsyncSession, email: str) -> None:
         .values(revoked_at=helpers.utcnow())
     )
     await db.execute(delete(models.Recipient).where(models.Recipient.email == email, shared_with_others))
-    await db.commit()
 
 
 def recipient_of(email: str):
     return select(models.Recipient.share_id).where(models.Recipient.email == email)
 
 
-async def list_received_shares(db: AsyncSession, email: str) -> list[models.Share]:
+async def list_received_shares(db: AsyncSession, email: str) -> Sequence[models.Share]:
     """Shares naming this email, not revoked, newest first."""
     stmt = (
-        select_shares()
+        select(models.Share)
         .where(models.Share.id.in_(recipient_of(email)), models.Share.revoked_at.is_(None))
         .order_by(models.Share.created_at.desc())
     )
     result = await db.execute(stmt)
 
-    return with_owner_can_share(result.all())
+    return result.scalars().all()
 
 
-async def list_machine_shares(db: AsyncSession, desktop_id: UUID, now: datetime) -> Sequence[models.Share]:
+async def list_machine_shares(db: AsyncSession, desktop_authid: str, now: datetime) -> Sequence[models.Share]:
     """A machine's shares that are neither revoked nor expired."""
-    stmt = select_shares().where(
-        models.Share.desktop_id == desktop_id, models.Share.revoked_at.is_(None), models.Share.not_after > now
+    stmt = select(models.Share).where(
+        models.Share.desktop_authid == desktop_authid,
+        models.Share.revoked_at.is_(None),
+        models.Share.not_after > now,
     )
     result = await db.execute(stmt)
 
-    return with_owner_can_share(result.all())
+    return result.scalars().all()
 
 
 async def count_download(db: AsyncSession, db_share: models.Share) -> int:

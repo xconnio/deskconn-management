@@ -10,8 +10,6 @@ services:
       POSTGRES_DB: postgres
       ACCOUNT_SERVICE_DB_USER: ${ACCOUNT_SERVICE_DB_USER:-account-service}
       ACCOUNT_SERVICE_DB_PASSWORD: ${ACCOUNT_SERVICE_DB_PASSWORD:-random}
-      ROUTER_DB_USER: ${ROUTER_DB_USER:-router}
-      ROUTER_DB_PASSWORD: ${ROUTER_DB_PASSWORD:-random}
     ports:
       - "127.0.0.1:5432:5432"
     healthcheck:
@@ -29,9 +27,9 @@ services:
     restart: always
     env_file:
       - .env
-    # SQLite: the database file, shared with the router.
+    # SQLite: the database file.
     volumes:
-      - /var/lib/deskconn:/var/lib/deskconn
+      - /var/lib/deskconn-services:/var/lib/deskconn-services
 
 volumes:
   postgres_data:

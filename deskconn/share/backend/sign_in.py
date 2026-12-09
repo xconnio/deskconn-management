@@ -3,7 +3,6 @@ from datetime import datetime
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from deskconn import iam
 from deskconn.share import models
 
 
@@ -13,10 +12,8 @@ async def purge_sign_ins(db: AsyncSession, before: datetime) -> None:
     await db.execute(stmt)
 
 
-async def create_sign_in(
-    db: AsyncSession, code_hash: str, challenge: str, user: iam.Account, expires_at: datetime
-) -> None:
-    db_sign_in = models.SignIn(code_hash=code_hash, challenge=challenge, user_id=user.id, expires_at=expires_at)
+async def create_sign_in(db: AsyncSession, code_hash: str, challenge: str, email: str, expires_at: datetime) -> None:
+    db_sign_in = models.SignIn(code_hash=code_hash, challenge=challenge, email=email, expires_at=expires_at)
     db.add(db_sign_in)
     await db.commit()
 
@@ -29,3 +26,8 @@ async def take_sign_in(db: AsyncSession, code_hash: str) -> models.SignIn | None
     db_sign_in = result.scalar_one_or_none()
     await db.commit()
     return db_sign_in
+
+
+async def forget_account(db: AsyncSession, email: str) -> None:
+    """Deletes a deleted account's sign-in codes, in the caller's transaction."""
+    await db.execute(delete(models.SignIn).where(models.SignIn.email == email))

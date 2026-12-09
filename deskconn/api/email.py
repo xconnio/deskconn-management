@@ -3,17 +3,16 @@ import asyncio
 from xconn import Component
 from xconn.exception import ApplicationError
 
-from deskconn import helpers
+from deskconn import helpers, router
 
-# The router's account service (xconn-iam), which asks for its codes and invites to be emailed.
-IAM_AUTHROLE = "xconn.iam"
 CODE_PURPOSES = ("verify", "login", "password_reset")
 EMAIL_NOT_SENT = "com.deskconn.error.email_not_sent"
 
 component = Component()
 
 
-@component.register("com.deskconn.email.send", allowed_roles=[IAM_AUTHROLE])
+# The router's account service (xconn-iam) asks for its codes and invites to be emailed.
+@component.register("com.deskconn.email.send", allowed_roles=[router.ROLE])
 async def send(to: str, code: str | None, purpose: str, inviter: str = "", resource: str = "", role: str = ""):
     if purpose == "invite":
         sending = asyncio.to_thread(helpers.send_desktop_invite_email, inviter, to, resource, role)

@@ -1,8 +1,10 @@
 # Configuration and deployment
 
-DeskConn Management needs the router's database, SQLite or PostgreSQL, and a running
+DeskConn Management needs its own database, SQLite or PostgreSQL, and a running
 [DeskConn Hub](https://github.com/xconnio/deskconn-hub). It joins the shared
-`com.deskconn` realm as a service using CryptoSign.
+`com.deskconn` realm as a service using CryptoSign. It reads accounts, keys and
+machines only through the router's `io.xconn.iam.*` procedures and events, never
+its database.
 
 The Docker image, Compose service, database, and several environment variables
 retain the historical `deskconn-account-service` name. These identifiers have
@@ -20,9 +22,8 @@ uv pip install -e '.[test]'
 
 | Variable | Purpose |
 | --- | --- |
-| `DESKCONN_DATABASE_URL` | `sqlite+aiosqlite:///<file>` or `postgresql+asyncpg://…`: the router's `iam.store` |
+| `DESKCONN_DATABASE_URL` | `sqlite+aiosqlite:///<file>` or `postgresql+asyncpg://…` |
 | `ACCOUNT_SERVICE_DB_USER`, `ACCOUNT_SERVICE_DB_PASSWORD` | Postgres only: Management's role; also used by `make db` |
-| `ROUTER_DB_USER`, `ROUTER_DB_PASSWORD` | Postgres only: the Hub's role, which owns the `iam` schema |
 | `ROUTER_URL` | Hub WAMP endpoint; for local RawSocket, use `rs://127.0.0.1:8084/rs` |
 | `DESKCONN_ACCOUNT_AUTHID` | Service identity; the supplied deployment uses `deskconn-account-service` |
 | `DESKCONN_ACCOUNT_PRIVATE_KEY` | Service CryptoSign private key; its public key must match the Hub configuration |
@@ -41,23 +42,21 @@ endpoint enabled by your Hub. The Python client also supports RawSocket with
 
 ## Database and migrations
 
-Management and the Hub share one database: the Hub's `iam.store` and
-`DESKCONN_DATABASE_URL` name the same one.
+The database is Management's alone; the Hub keeps its own.
 
-- **SQLite:** one file, such as `/var/lib/deskconn/deskconn.db`, on a local disk
-  both processes can open. Back it up with `sqlite3 deskconn.db ".backup <file>"`.
-- **Postgres:** `make db` starts it and creates both roles. The Hub owns the
-  `iam` schema; Management may only read it and refer to it.
+- **SQLite:** one file on a local disk, such as
+  `/var/lib/deskconn-services/deskconn.db`. Back it up with
+  `sqlite3 deskconn.db ".backup <file>"`.
+- **Postgres:** `make db` starts it and creates Management's role.
 
-Start the Hub once, so it creates its tables, which the shares refer to; the
-migration stops if they aren't there. Then, on the host:
+Then, on the host:
 
 ```sh
 make migrate
 ```
 
 With SQLite in production, migrate in the service's container instead, as root,
-like the Hub, so the database's files keep one owner:
+so the database's files keep one owner:
 
 ```sh
 docker compose run --rm deskconn-account-service alembic upgrade head
@@ -96,7 +95,7 @@ addresses:
 ROUTER_URL=rs://deskconn-hub:8084/rs
 ```
 
-With SQLite, the service mounts `/var/lib/deskconn`, as the Hub does. With
+With SQLite, the service mounts `/var/lib/deskconn-services`. With
 Postgres, use the `deskconn-account-service-postgres` host in
 `DESKCONN_DATABASE_URL`.
 

@@ -1,3 +1,4 @@
+import contextlib
 from typing import Annotated
 
 from xconn import Component
@@ -5,7 +6,7 @@ from xconn.exception import ApplicationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from xconn.types import Depends, CallDetails
 
-from deskconn import schemas, uris, helpers, models, iam
+from deskconn import schemas, uris, helpers, models, router
 from deskconn.database.database import get_database
 from deskconn.database.backend import cli_login as cli_login_backend
 
@@ -14,12 +15,21 @@ component = Component()
 ROLE_ACCOUNT = "user:cryptosign"
 
 
+async def live_key(public_key: str, email: str | None = None) -> router.Key | None:
+    """The unexpired key, if registered (to `email`'s account, if given). An expired key is
+    replaced when granted again."""
+    key = await router.key(component.session, public_key)
+    if key is None or key.expired(helpers.utcnow()) or (email is not None and key.email != email.lower()):
+        return None
+    return key
+
+
 @component.register("com.deskconn.account.login.cli.start", response_model=schemas.CLILoginStartGet)
 async def start_cli_login(
     rs: schemas.CLILoginStart, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]
 ):
     # Approving would fail on it: fail now rather than leave the login pending until it expires.
-    if await iam.key_exists(db, rs.public_key):
+    if await live_key(rs.public_key):
         raise ApplicationError(uris.ERROR_PRINCIPAL_EXISTS, "This key is already registered")
 
     await cli_login_backend.delete_expired_cli_logins(db)
@@ -61,16 +71,20 @@ async def get_cli_login(user_code: str, db: Annotated[AsyncSession, Depends(get_
 async def approve_cli_login(user_code: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_login = await cli_login_backend.get_pending_cli_login_by_user_code(db, user_code)
     # Approved before the key is granted, so a deny can't land in between; not locked while the
-    # router grants it, as on SQLite that lock would hold the router off the database.
+    # router grants it, so a slow grant holds no lock.
     if db_login is None or not await cli_login_backend.approve_cli_login(db, db_login, details.authid):
         raise ApplicationError(uris.ERROR_CLI_LOGIN_NOT_FOUND, "This login request has expired or was already used")
 
     try:
-        await component.session.call(iam.GRANT).args(details.authid, db_login.public_key, db_login.hostname)
-    except Exception as error:
+        await router.grant(component.session, details.authid, db_login.public_key, db_login.hostname)
+    except BaseException as error:
         # Granted by an approval whose reply got lost: this one approves the key already there.
-        exists = isinstance(error, ApplicationError) and error.uri == uris.ERROR_PRINCIPAL_EXISTS
-        if exists and await iam.account_key(db, details.authid, db_login.public_key):
+        # Otherwise, a failed check included, the user may approve it again.
+        granted = False
+        if isinstance(error, ApplicationError) and error.uri == uris.ERROR_PRINCIPAL_EXISTS:
+            with contextlib.suppress(Exception):
+                granted = await live_key(db_login.public_key, details.authid) is not None
+        if granted:
             return
         await cli_login_backend.reopen_cli_login(db, db_login, details.authid)
         raise
@@ -97,7 +111,7 @@ async def poll_cli_login(device_code: str, db: Annotated[AsyncSession, Depends(g
     if db_login.status == models.CLILoginStatus.denied:
         return schemas.CLILoginPoll(status="denied")
 
-    principal = await iam.account_key(db, db_login.email, db_login.public_key)
+    principal = await live_key(db_login.public_key, db_login.email)
     # Approved, and the router is still granting the key (or it was removed since: the login
     # then expires).
     if principal is None:

@@ -3,7 +3,7 @@
 DeskConn's cloud service. Accounts, keys, machines, access and invitations are
 the router's (XConn's `xconn-iam`); this service adds what is DeskConn's own.
 Built with Python and [XConn](https://github.com/xconnio/xconn), it exposes RPCs
-through the DeskConn Hub and stores its data next to the router's, in SQLite or
+through the DeskConn Hub and keeps its data in its own database, SQLite or
 PostgreSQL.
 
 ## Responsibilities
@@ -29,8 +29,9 @@ flowchart LR
 ```
 
 Management connects to the Hub's shared `com.deskconn` realm using
-CryptoSign. It reads the router's account tables, never writes them, and its
-shares refer to them, so both use one database: a SQLite file, or Postgres.
+CryptoSign. It keeps its own database, a SQLite file or Postgres, and learns
+about accounts, keys and machines only through the router's `io.xconn.iam.*`
+procedures and events.
 
 ## Local development
 
@@ -47,14 +48,12 @@ This creates `.venv`, installs the service and test dependencies, and copies
 settings before continuing:
 
 ```sh
-# start the Hub once with iam.store set to the same database: it creates its tables
 make migrate
 make run
 ```
 
-`example.env` uses SQLite at `/var/lib/deskconn/deskconn.db`. For Postgres, run
-`make db` first and set `DESKCONN_DATABASE_URL` as `example.env` shows.
-Migrations need the Hub's tables, which it creates when it first starts. The service uses the
+`example.env` uses SQLite at `/var/lib/deskconn-services/deskconn.db`. For Postgres,
+run `make db` first and set `DESKCONN_DATABASE_URL` as `example.env` shows. The service uses the
 published XConn Python package; supported wheels include the native runtime, so
 normal installation needs neither Rust nor a sibling XConn checkout.
 

@@ -4,13 +4,12 @@ import hashlib
 import hmac
 import os
 from datetime import datetime, timedelta, timezone
-from uuid import UUID
 
 from dotenv import load_dotenv
 from xconn.exception import ApplicationError
 from xconn.types import CallDetails
 
-from deskconn import iam
+from deskconn import router
 from deskconn.share import uris
 
 load_dotenv()
@@ -28,6 +27,8 @@ SHARE_URL = os.getenv("DESKCONN_SHARE_URL", "https://share.deskconn.com").rstrip
 SIGN_IN_TTL = timedelta(minutes=2)
 # What the share site's key is called among the account's keys.
 SHARE_SITE_KEY_NAME = "Deskconn Share"
+# The share site's key signs in with this role: it may only look up shares (the router's config).
+ROLE_SHARE_SITE = "user:share"
 # How long a named recipient has to join the machine's realm with its ticket.
 RECIPIENT_TICKET_TTL = timedelta(minutes=10)
 DEFAULT_TTL = timedelta(days=7)
@@ -93,7 +94,7 @@ def share_link(share_id: str) -> str:
 
 def machine_authid(details: CallDetails) -> str:
     """The machine whose daemon made this call, which the router forwarded from its realm."""
-    forward_for = details.get("forward_for") if details.authrole == iam.ROLE else None
+    forward_for = details.get("forward_for") if details.authrole == router.ROLE else None
     caller = forward_for[0] if isinstance(forward_for, list) and forward_for else None
     if not isinstance(caller, dict) or caller.get("authrole") != ROLE_MACHINE or not caller.get("authid"):
         raise ApplicationError(uris.ERROR_USER_NOT_AUTHORIZED, "Only a machine's daemon may call this")
@@ -101,18 +102,15 @@ def machine_authid(details: CallDetails) -> str:
     return caller["authid"]
 
 
-# A named recipient joins the machine's realm as <share id>.<account id>: an email can't be a
-# guest's authid, so the router never mistakes the guest for the account.
-def recipient_authid(share_id: str, account_id: UUID) -> str:
-    return f"{share_id}.{account_id}"
+# A named recipient joins the machine's realm as <share id>.<hash of its email>: no email can be
+# a guest's authid, so the router never mistakes the guest for the account.
+def recipient_authid(share_id: str, email: str) -> str:
+    return f"{share_id}.{hashlib.sha256(email.encode()).hexdigest()[:32]}"
 
 
-def parse_recipient(authid: str) -> tuple[str, UUID] | None:
-    share_id, _, account_id = authid.partition(".")
-    try:
-        return share_id, UUID(account_id)
-    except ValueError:
-        return None
+def share_of(authid: str) -> str:
+    """The share a guest's authid names, or a public link's share id itself."""
+    return authid.partition(".")[0]
 
 
 @functools.cache

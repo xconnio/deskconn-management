@@ -1,4 +1,4 @@
-"""DeskConn's own tables, next to the router's accounts
+"""DeskConn's own tables
 
 Revision ID: 0001
 Revises:
@@ -19,20 +19,15 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
-def schemas() -> tuple[str | None, str | None, str | None]:
-    """deskconn, share and the router's iam: none on SQLite, where all share the file."""
-    if op.get_bind().dialect.name == "sqlite":
-        return None, None, None
-    return "deskconn", "share", "iam"
+def schemas() -> tuple[str | None, str | None]:
+    """deskconn and share: none on SQLite, which has no schemas."""
+    if op.get_context().dialect.name == "sqlite":
+        return None, None
+    return "deskconn", "share"
 
 
 def upgrade() -> None:
-    deskconn, share, iam = schemas()
-    # The shares refer to the router's tables, which it creates when it first starts.
-    if not sa.inspect(op.get_bind()).has_table("resources", schema=iam):
-        raise RuntimeError("Start the router once first, with iam.store set to this database")
-    accounts = f"{iam}.accounts.id" if iam else "accounts.id"
-    resources = f"{iam}.resources.id" if iam else "resources.id"
+    deskconn, share = schemas()
     if share:
         op.execute(f"CREATE SCHEMA IF NOT EXISTS {share}")
 
@@ -74,12 +69,16 @@ def upgrade() -> None:
         sa.Column("download_serial", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("revoked_at", UtcDateTime()),
         sa.Column("created_at", UtcDateTime(), nullable=False),
-        sa.Column("owner_id", Id(), sa.ForeignKey(accounts, ondelete="CASCADE"), nullable=False),
-        sa.Column("desktop_id", Id(), sa.ForeignKey(resources, ondelete="CASCADE"), nullable=False),
+        sa.Column("owner_id", Id(), nullable=False),
+        sa.Column("owner_email", sa.Text(), nullable=False),
+        sa.Column("desktop_id", Id(), nullable=False),
+        sa.Column("desktop_authid", sa.Text(), nullable=False),
+        sa.Column("desktop_realm", sa.Text(), nullable=False),
         schema=share,
     )
     op.create_index("ix_share_shares_owner_id", "shares", ["owner_id"], schema=share)
     op.create_index("ix_share_shares_desktop_id", "shares", ["desktop_id"], schema=share)
+    op.create_index("ix_share_shares_desktop_authid", "shares", ["desktop_authid"], schema=share)
 
     share_id = f"{share}.shares.id" if share else "shares.id"
     op.create_table(
@@ -95,14 +94,15 @@ def upgrade() -> None:
         sa.Column("code_hash", sa.Text(), primary_key=True),
         sa.Column("challenge", sa.Text(), nullable=False),
         sa.Column("expires_at", UtcDateTime(), nullable=False),
-        sa.Column("user_id", Id(), sa.ForeignKey(accounts, ondelete="CASCADE"), nullable=False),
+        sa.Column("email", sa.Text(), nullable=False),
         schema=share,
     )
     op.create_index("ix_share_sign_ins_expires_at", "sign_ins", ["expires_at"], schema=share)
+    op.create_index("ix_share_sign_ins_email", "sign_ins", ["email"], schema=share)
 
 
 def downgrade() -> None:
-    deskconn, share, _ = schemas()
+    deskconn, share = schemas()
     op.drop_table("sign_ins", schema=share)
     op.drop_table("share_recipients", schema=share)
     op.drop_table("shares", schema=share)

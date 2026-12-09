@@ -4,7 +4,6 @@ from sqlalchemy import BigInteger, Enum, ForeignKey, Integer, Text
 from sqlalchemy.orm import mapped_column, relationship
 
 from deskconn.database.types import Id, UtcDateTime
-from deskconn.iam import Account, Resource
 from deskconn.models import Base
 from deskconn.share import helpers
 
@@ -41,11 +40,13 @@ class Share(Base):
     revoked_at = mapped_column(UtcDateTime)
     created_at = mapped_column(UtcDateTime, nullable=False, default=helpers.utcnow)
 
-    owner_id = mapped_column(Id, ForeignKey(Account.id, ondelete="CASCADE"), nullable=False, index=True)
-    desktop_id = mapped_column(Id, ForeignKey(Resource.id, ondelete="CASCADE"), nullable=False, index=True)
-
-    owner = relationship(Account)
-    desktop = relationship(Resource)
+    # The router's account and machine: removed with them (io.xconn.iam.*.on_delete).
+    owner_id = mapped_column(Id, nullable=False, index=True)
+    owner_email = mapped_column(Text, nullable=False)
+    desktop_id = mapped_column(Id, nullable=False, index=True)
+    # Never change for a machine: kept here so its calls need no lookup.
+    desktop_authid = mapped_column(Text, nullable=False, index=True)
+    desktop_realm = mapped_column(Text, nullable=False)
     # The accounts the share is for, by lowercased email. None: public.
     recipient_rows = relationship(
         "Recipient", cascade="all, delete-orphan", lazy="selectin", order_by="Recipient.email"
@@ -58,6 +59,12 @@ class Share(Base):
     @property
     def recipients(self) -> list[str]:
         return [row.email for row in self.recipient_rows]
+
+    def recipient(self, authid: str) -> str | None:
+        """Who a named share's guest authid names (helpers.recipient_authid): a recipient, or its
+        owner, whose share site key can't join the machine's realm either."""
+        emails = [*self.recipients, self.owner_email] if self.recipients else []
+        return next((email for email in emails if helpers.recipient_authid(self.id, email) == authid), None)
 
 
 class Recipient(Base):
@@ -78,4 +85,4 @@ class SignIn(Base):
     code_hash = mapped_column(Text, primary_key=True)
     challenge = mapped_column(Text, nullable=False)
     expires_at = mapped_column(UtcDateTime, nullable=False, index=True)
-    user_id = mapped_column(Id, ForeignKey(Account.id, ondelete="CASCADE"), nullable=False)
+    email = mapped_column(Text, nullable=False, index=True)
