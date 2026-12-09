@@ -87,9 +87,10 @@ async def received(details: CallDetails, db: Annotated[AsyncSession, Depends(get
 @component.register("com.deskconn.share.revoke", allowed_roles=[helpers.ROLE_CRYPTOSIGN_USER])
 async def revoke(share_id: str, details: CallDetails, db: Annotated[AsyncSession, Depends(get_database)]):
     db_user = await user_backend.get_verified_user(db, details.authid)
-    db_share = await share_backend.get_share(db, share_id, for_update=True)
+    db_share = await share_backend.get_share(db, share_id)
     if db_share is None or db_share.owner_id != db_user.id:
         raise ApplicationError(uris.ERROR_SHARE_NOT_FOUND, f"Share with id '{share_id}' not found")
+    await share_backend.lock_share(db, db_share)
 
     # The machine refuses its downloads at share.authorize, and drops it at its next share.sync.
     if db_share.revoked_at is None:

@@ -116,8 +116,8 @@ async def test_cli_login_start_rejects_a_registered_key(monkeypatch):
         ("pending", -1, True, {"status": "expired"}),
         ("denied", 60, True, {"status": "denied"}),
         ("approved", 60, True, {"status": "approved", "authid": "owner@example.com"}),
-        # the key was removed between approval and this poll
-        ("approved", 60, False, {"status": "expired"}),
+        # approved, and the router is still granting the key (or it was removed since)
+        ("approved", 60, False, {"status": "pending"}),
     ],
 )
 async def test_cli_login_poll(monkeypatch, status, expires_in, key_exists, answer):
@@ -169,8 +169,8 @@ async def test_cli_login_approve_grants_the_started_key(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_cli_login_is_not_approved_when_the_grant_fails(monkeypatch):
-    approve = AsyncMock()
+async def test_cli_login_is_reopened_when_the_grant_fails(monkeypatch):
+    reopen = AsyncMock()
 
     class Call:
         def __init__(self, uri):
@@ -181,18 +181,34 @@ async def test_cli_login_is_not_approved_when_the_grant_fails(monkeypatch):
 
     db_login = SimpleNamespace(public_key="ab" * 32, hostname="laptop")
     monkeypatch.setattr(auth.cli_login_backend, "get_pending_cli_login_by_user_code", AsyncMock(return_value=db_login))
-    monkeypatch.setattr(auth.cli_login_backend, "approve_cli_login", approve)
+    monkeypatch.setattr(auth.cli_login_backend, "approve_cli_login", AsyncMock(return_value=True))
+    monkeypatch.setattr(auth.cli_login_backend, "reopen_cli_login", reopen)
     monkeypatch.setattr(auth.component, "_session", SimpleNamespace(call=Call))
 
     monkeypatch.setattr(auth.iam, "account_key", AsyncMock(return_value=None))
     with pytest.raises(ApplicationError):
         await cli_login_handler("approve")("abcd-efgh", SimpleNamespace(authid="owner@example.com"), db=object())
-    approve.assert_not_awaited()
+    reopen.assert_awaited_once()
 
-    # The key is the approver's already: an earlier approval granted it, then failed to record it.
+    # The key is the approver's already: an earlier approval granted it, and its reply got lost.
+    reopen.reset_mock()
     monkeypatch.setattr(auth.iam, "account_key", AsyncMock(return_value=SimpleNamespace()))
     await cli_login_handler("approve")("abcd-efgh", SimpleNamespace(authid="owner@example.com"), db=object())
-    approve.assert_awaited_once()
+    reopen.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["approve", "deny"])
+async def test_a_cli_login_answered_meanwhile_is_not_answered_again(monkeypatch, name):
+    db_login = SimpleNamespace(public_key="ab" * 32, hostname="laptop")
+    monkeypatch.setattr(auth.cli_login_backend, "get_pending_cli_login_by_user_code", AsyncMock(return_value=db_login))
+    monkeypatch.setattr(auth.cli_login_backend, f"{name}_cli_login", AsyncMock(return_value=False))
+    monkeypatch.setattr(auth.component, "_session", SimpleNamespace(call=None))
+
+    args = (SimpleNamespace(authid="owner@example.com"),) if name == "approve" else ()
+    with pytest.raises(ApplicationError) as error:
+        await cli_login_handler(name)("abcd-efgh", *args, db=object())
+    assert error.value.uri == uris.ERROR_CLI_LOGIN_NOT_FOUND
 
 
 @pytest.mark.asyncio
@@ -206,6 +222,7 @@ async def test_cli_login_answer_restarts_the_expiry(answer):
     class DB:
         async def execute(self, stmt):
             statements.append(stmt)
+            return SimpleNamespace(rowcount=1)
 
         async def commit(self):
             pass

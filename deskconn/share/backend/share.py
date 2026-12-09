@@ -2,10 +2,10 @@ from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy import delete, exists, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import aliased, joinedload
 from xconn.exception import ApplicationError
 
 from deskconn import iam
@@ -33,10 +33,8 @@ def with_owner_can_share(rows) -> list[models.Share]:
     return shares
 
 
-async def get_share(db: AsyncSession, share_id: str, for_update: bool = False) -> models.Share | None:
+async def get_share(db: AsyncSession, share_id: str) -> models.Share | None:
     stmt = select_shares().where(models.Share.id == share_id)
-    if for_update:
-        stmt = stmt.with_for_update(of=models.Share)
     result = await db.execute(stmt)
 
     row = result.one_or_none()
@@ -48,12 +46,21 @@ async def get_share(db: AsyncSession, share_id: str, for_update: bool = False) -
     return db_share
 
 
+async def lock_share(db: AsyncSession, db_share: models.Share) -> None:
+    """Locks the share until the transaction ends and reads it again. A write locks it: the row on
+    Postgres, the whole file on SQLite, which has no SELECT ... FOR UPDATE. So only a share the
+    caller may change is locked, briefly."""
+    await db.execute(update(models.Share).where(models.Share.id == db_share.id).values(id=models.Share.id))
+    await db.refresh(db_share)
+
+
 async def get_machine_share(db: AsyncSession, share_id: str, machine_authid: str) -> models.Share:
     """The share, locked, when it is served by this machine."""
-    db_share = await get_share(db, share_id, for_update=True)
+    db_share = await get_share(db, share_id)
     if db_share is None or db_share.desktop.authid != machine_authid:
         raise ApplicationError(uris.ERROR_SHARE_NOT_FOUND, f"Share with id '{share_id}' not found")
 
+    await lock_share(db, db_share)
     return db_share
 
 
@@ -84,8 +91,11 @@ async def create_share(
 async def lock_owner_shares(db: AsyncSession, owner_id: UUID) -> None:
     """Serializes the owner's share creations until the transaction ends, so concurrent ones
     can't pass the active-share cap."""
-    stmt = select(func.pg_advisory_xact_lock(func.hashtextextended(str(owner_id), 0)))
-    await db.execute(stmt)
+    if db.get_bind().dialect.name == "sqlite":
+        # Any write takes the file's lock until the transaction ends, even one that changes nothing.
+        await db.execute(update(models.Share).where(false()).values(id=models.Share.id))
+        return
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(str(owner_id), 0))))
 
 
 async def count_active_shares(db: AsyncSession, owner_id: UUID, now: datetime) -> int:
@@ -119,24 +129,30 @@ async def list_owned_shares(db: AsyncSession, user_id: UUID) -> list[models.Shar
 async def forget_recipient(db: AsyncSession, email: str) -> None:
     """Takes a deleted account's email out of shares, revoking those sent only to it, so whoever
     signs up with it later doesn't get them."""
+    others = aliased(models.Recipient)
+    shared_with_others = (
+        select(others.share_id).where(others.share_id == models.Recipient.share_id, others.email != email).exists()
+    )
+    # Not emptied: a share without recipients is public.
+    only_for_it = select(models.Recipient.share_id).where(models.Recipient.email == email, ~shared_with_others)
     await db.execute(
         update(models.Share)
-        .where(models.Share.recipients == [email], models.Share.revoked_at.is_(None))
-        .values(revoked_at=func.now())
+        .where(models.Share.id.in_(only_for_it), models.Share.revoked_at.is_(None))
+        .values(revoked_at=helpers.utcnow())
     )
-    await db.execute(
-        update(models.Share)
-        .where(models.Share.recipients.contains([email]), models.Share.recipients != [email])
-        .values(recipients=func.array_remove(models.Share.recipients, email))
-    )
+    await db.execute(delete(models.Recipient).where(models.Recipient.email == email, shared_with_others))
     await db.commit()
+
+
+def recipient_of(email: str):
+    return select(models.Recipient.share_id).where(models.Recipient.email == email)
 
 
 async def list_received_shares(db: AsyncSession, email: str) -> list[models.Share]:
     """Shares naming this email, not revoked, newest first."""
     stmt = (
         select_shares()
-        .where(models.Share.recipients.contains([email]), models.Share.revoked_at.is_(None))
+        .where(models.Share.id.in_(recipient_of(email)), models.Share.revoked_at.is_(None))
         .order_by(models.Share.created_at.desc())
     )
     result = await db.execute(stmt)

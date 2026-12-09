@@ -1,10 +1,11 @@
 import enum
 import uuid
 
-from sqlalchemy import BigInteger, DateTime, Enum, MetaData, Text, UUID
+from sqlalchemy import BigInteger, Enum, MetaData, Text
 from sqlalchemy.orm import declarative_base, mapped_column
 
 from deskconn import helpers
+from deskconn.database.types import Id, UtcDateTime
 
 
 DESKCONN_SCHEMA = "deskconn"
@@ -24,7 +25,7 @@ class CLILogin(Base):
 
     __tablename__ = "cli_logins"
 
-    id = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = mapped_column(Id, primary_key=True, default=uuid.uuid4)
     # sha256 of the code only the CLI holds, so the table can't be used to poll.
     device_code_hash = mapped_column(Text, unique=True, nullable=False)
     user_code = mapped_column(Text, unique=True, nullable=False)
@@ -32,12 +33,12 @@ class CLILogin(Base):
     hostname = mapped_column(Text, nullable=False)
     purpose = mapped_column(Text, nullable=False, default="login", server_default="login")
     status = mapped_column(
-        Enum(CLILoginStatus, name="cli_login_status", schema=DESKCONN_SCHEMA),
+        Enum(CLILoginStatus, name="cli_login_status", native_enum=False),
         nullable=False,
         default=CLILoginStatus.pending.value,
     )
-    expires_at = mapped_column(DateTime(timezone=True), nullable=False)
-    created_at = mapped_column(DateTime(timezone=True), default=helpers.utcnow)
+    expires_at = mapped_column(UtcDateTime, nullable=False)
+    created_at = mapped_column(UtcDateTime, default=helpers.utcnow)
 
     # The WAMP session that started it: one pending login per session.
     session_id = mapped_column(BigInteger, nullable=False)

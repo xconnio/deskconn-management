@@ -1,11 +1,12 @@
-"""The router's accounts (xconn-iam), in its iam schema: read here, never written."""
+"""The router's accounts (xconn-iam): read here, never written. In its iam schema on Postgres."""
 
-from sqlalchemy import UUID, DateTime, ForeignKey, Text, func, or_, select
+from sqlalchemy import ForeignKey, Text, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import mapped_column
 
 from deskconn import helpers
+from deskconn.database.types import Id, RouterTime
 from deskconn.models import Base
 
 SCHEMA = "iam"
@@ -18,10 +19,10 @@ class Account(Base):
     __tablename__ = "accounts"
     __table_args__ = {"schema": SCHEMA}
 
-    id = mapped_column(UUID(as_uuid=True), primary_key=True)
+    id = mapped_column(Id, primary_key=True)
     email = mapped_column(Text, nullable=False)
     name = mapped_column(Text, nullable=False)
-    verified_at = mapped_column(DateTime(timezone=True))
+    verified_at = mapped_column(RouterTime)
 
     @hybrid_property
     def is_verified(self) -> bool:
@@ -37,11 +38,11 @@ class Principal(Base):
     __tablename__ = "principals"
     __table_args__ = {"schema": SCHEMA}
 
-    id = mapped_column(UUID(as_uuid=True), primary_key=True)
-    account_id = mapped_column(UUID(as_uuid=True), ForeignKey(Account.id), nullable=False)
+    id = mapped_column(Id, primary_key=True)
+    account_id = mapped_column(Id, ForeignKey(Account.id), nullable=False)
     public_key = mapped_column(Text, nullable=False)
     # None: never (a device's key).
-    expires_at = mapped_column(DateTime(timezone=True))
+    expires_at = mapped_column(RouterTime)
 
 
 class Resource(Base):
@@ -50,7 +51,7 @@ class Resource(Base):
     __tablename__ = "resources"
     __table_args__ = {"schema": SCHEMA}
 
-    id = mapped_column(UUID(as_uuid=True), primary_key=True)
+    id = mapped_column(Id, primary_key=True)
     authid = mapped_column(Text, nullable=False)
     name = mapped_column(Text, nullable=False)
     # The machine's key: recipients check its key exchange signature with it.
@@ -62,8 +63,8 @@ class Access(Base):
     __tablename__ = "access"
     __table_args__ = {"schema": SCHEMA}
 
-    resource_id = mapped_column(UUID(as_uuid=True), ForeignKey(Resource.id), primary_key=True)
-    account_id = mapped_column(UUID(as_uuid=True), ForeignKey(Account.id), primary_key=True)
+    resource_id = mapped_column(Id, ForeignKey(Resource.id), primary_key=True)
+    account_id = mapped_column(Id, ForeignKey(Account.id), primary_key=True)
     # owner, admin or member.
     role = mapped_column(Text, nullable=False)
 

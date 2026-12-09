@@ -1,5 +1,7 @@
 services:
+  # Only with Postgres (make db); SQLite needs no service.
   postgres:
+    profiles: [postgres]
     image: postgres:16
     container_name: deskconn-account-service-postgres
     environment:
@@ -27,6 +29,9 @@ services:
     restart: always
     env_file:
       - .env
+    # SQLite: the database file, shared with the router.
+    volumes:
+      - /var/lib/deskconn:/var/lib/deskconn
 
 volumes:
   postgres_data:

@@ -4,16 +4,22 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
-from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from deskconn import iam, models
 from deskconn.share import models as share_models  # noqa: F401 (its tables)
 from deskconn.models import DESKCONN_SCHEMA
-from deskconn.database.database import DATABASE_URL
+from deskconn.database.database import DATABASE_URL, is_sqlite, make_engine, schema_map
 
 config = context.config
 
 config.set_main_option("sqlalchemy.url", DATABASE_URL)
+SQLITE = is_sqlite(DATABASE_URL)
+# On SQLite, autogenerate can't match the models' schemas: it would drop the router's tables and
+# add these again.
+if SQLITE and getattr(config.cmd_opts, "autogenerate", False):
+    raise SystemExit("Generate migrations against Postgres: set DESKCONN_DATABASE_URL to one.")
+# SQLite has no schemas: the version table and the rest go in the file's one namespace.
+VERSION_SCHEMA = None if SQLITE else DESKCONN_SCHEMA
 
 
 if config.config_file_name is not None:
@@ -23,8 +29,8 @@ target_metadata = models.Base.metadata
 
 
 def include_object(object, name, type_, reflected, compare_to) -> bool:
-    # The router migrates its own schema.
-    return not (type_ == "table" and object.schema == iam.SCHEMA)
+    # The router migrates its own tables.
+    return not (type_ == "table" and (object.schema == iam.SCHEMA or (reflected and compare_to is None)))
 
 
 def run_migrations_offline() -> None:
@@ -45,9 +51,10 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        include_schemas=True,
+        include_schemas=not SQLITE,
         include_object=include_object,
-        version_table_schema=DESKCONN_SCHEMA,
+        version_table_schema=VERSION_SCHEMA,
+        render_as_batch=SQLITE,
     )
 
     with context.begin_transaction():
@@ -55,17 +62,20 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
+    connection = connection.execution_options(schema_translate_map=schema_map(DATABASE_URL))
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
         compare_type=True,
-        include_schemas=True,
+        include_schemas=not SQLITE,
         include_object=include_object,
-        version_table_schema=DESKCONN_SCHEMA,
+        version_table_schema=VERSION_SCHEMA,
+        render_as_batch=SQLITE,
     )
 
     with context.begin_transaction():
-        connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {DESKCONN_SCHEMA}"))
+        if not SQLITE:
+            connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {DESKCONN_SCHEMA}"))
         context.run_migrations()
 
 
@@ -75,11 +85,7 @@ async def run_async_migrations() -> None:
 
     """
 
-    connectable = async_engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
+    connectable = make_engine(DATABASE_URL, poolclass=pool.NullPool)
 
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

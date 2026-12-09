@@ -1,9 +1,9 @@
 import enum
 
-from sqlalchemy import UUID, BigInteger, DateTime, Enum, ForeignKey, Index, Integer, Text
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy import BigInteger, Enum, ForeignKey, Integer, Text
 from sqlalchemy.orm import mapped_column, relationship
 
+from deskconn.database.types import Id, UtcDateTime
 from deskconn.iam import Account, Resource
 from deskconn.models import Base
 from deskconn.share import helpers
@@ -21,41 +21,51 @@ class Share(Base):
     """A share. The content stays on the machine."""
 
     __tablename__ = "shares"
-    __table_args__ = (
-        # Shares naming a recipient email are looked up by it.
-        Index("ix_shares_recipients", "recipients", postgresql_using="gin"),
-        {"schema": SHARE_SCHEMA},
-    )
+    __table_args__ = {"schema": SHARE_SCHEMA}
 
     # Random, chosen by the sharing client.
     id = mapped_column(Text, primary_key=True)
-    content_type = mapped_column(
-        Enum(ContentType, name="content_type", schema=SHARE_SCHEMA, create_type=False), nullable=False
-    )
+    content_type = mapped_column(Enum(ContentType, name="content_type", native_enum=False), nullable=False)
     name = mapped_column(Text, nullable=False)
     size = mapped_column(BigInteger)
     # sha256 of the token in a public share's link. The link itself is never sent to us.
     auth_token_hash = mapped_column(Text)
-    # Lowercased emails of the accounts the share is for. Empty: public.
-    recipients = mapped_column(ARRAY(Text), nullable=False, server_default="{}")
-    not_before = mapped_column(DateTime(timezone=True))
-    not_after = mapped_column(DateTime(timezone=True), nullable=False)
+    not_before = mapped_column(UtcDateTime)
+    not_after = mapped_column(UtcDateTime, nullable=False)
     # None: unlimited.
     max_downloads = mapped_column(Integer)
     downloads = mapped_column(Integer, nullable=False, server_default="0")
     # Each download started and each given back adds one: the number share.authorize hands a
     # download, and share.release names, is never handed out again.
     download_serial = mapped_column(Integer, nullable=False, server_default="0")
-    revoked_at = mapped_column(DateTime(timezone=True))
-    created_at = mapped_column(DateTime(timezone=True), nullable=False, default=helpers.utcnow)
+    revoked_at = mapped_column(UtcDateTime)
+    created_at = mapped_column(UtcDateTime, nullable=False, default=helpers.utcnow)
 
-    owner_id = mapped_column(UUID(as_uuid=True), ForeignKey(Account.id, ondelete="CASCADE"), nullable=False, index=True)
-    desktop_id = mapped_column(
-        UUID(as_uuid=True), ForeignKey(Resource.id, ondelete="CASCADE"), nullable=False, index=True
-    )
+    owner_id = mapped_column(Id, ForeignKey(Account.id, ondelete="CASCADE"), nullable=False, index=True)
+    desktop_id = mapped_column(Id, ForeignKey(Resource.id, ondelete="CASCADE"), nullable=False, index=True)
 
     owner = relationship(Account)
     desktop = relationship(Resource)
+    # The accounts the share is for, by lowercased email. None: public.
+    recipient_rows = relationship(
+        "Recipient", cascade="all, delete-orphan", lazy="selectin", order_by="Recipient.email"
+    )
+
+    def __init__(self, recipients: list[str] = (), **kwargs):
+        super().__init__(**kwargs)
+        self.recipient_rows = [Recipient(email=email) for email in recipients]
+
+    @property
+    def recipients(self) -> list[str]:
+        return [row.email for row in self.recipient_rows]
+
+
+class Recipient(Base):
+    __tablename__ = "share_recipients"
+    __table_args__ = {"schema": SHARE_SCHEMA}
+
+    share_id = mapped_column(Text, ForeignKey(Share.id, ondelete="CASCADE"), primary_key=True)
+    email = mapped_column(Text, primary_key=True, index=True)
 
 
 class SignIn(Base):
@@ -67,5 +77,5 @@ class SignIn(Base):
 
     code_hash = mapped_column(Text, primary_key=True)
     challenge = mapped_column(Text, nullable=False)
-    expires_at = mapped_column(DateTime(timezone=True), nullable=False, index=True)
-    user_id = mapped_column(UUID(as_uuid=True), ForeignKey(Account.id, ondelete="CASCADE"), nullable=False)
+    expires_at = mapped_column(UtcDateTime, nullable=False, index=True)
+    user_id = mapped_column(Id, ForeignKey(Account.id, ondelete="CASCADE"), nullable=False)

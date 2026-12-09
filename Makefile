@@ -46,8 +46,9 @@ migration:
 migrate:
 	./.venv/bin/alembic upgrade head
 
+# Postgres only: SQLite needs no setup.
 db:
-	docker compose up -d postgres
+	docker compose --profile postgres up -d postgres
 	until docker compose exec -T postgres pg_isready -U postgres -d postgres >/dev/null 2>&1; do sleep 1; done
 	docker compose exec -T postgres /docker-entrypoint-initdb.d/01-init.sh
 

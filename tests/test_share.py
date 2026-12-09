@@ -135,6 +135,8 @@ def call(monkeypatch, db, is_desktop_owner_or_admin, router_session):
 def use_share(monkeypatch, share):
     get_share = AsyncMock(return_value=share)
     monkeypatch.setattr(api.share_backend, "get_share", get_share)
+    get_share.lock = AsyncMock()
+    monkeypatch.setattr(api.share_backend, "lock_share", get_share.lock)
     return get_share
 
 
@@ -235,7 +237,8 @@ async def test_authorize_counts_downloads(monkeypatch, call, db):
     # The count, for share.release to name; limited: the machine sends no thumbnails.
     assert result.args == [{"recipient_keys": [], "download": 1, "limited": True}]
     assert share.downloads == 1
-    get_share.assert_awaited_with(db, SHARE_ID, for_update=True)
+    get_share.assert_awaited_with(db, SHARE_ID)
+    get_share.lock.assert_awaited_with(db, share)
 
     await raises(uris.ERROR_SHARE_EXHAUSTED, call(authorize, [SHARE_ID, SHARE_ID], AS_MACHINE))
     assert share.downloads == 1
@@ -499,16 +502,18 @@ async def test_received_looks_up_the_callers_email(monkeypatch, call, user):
 async def test_revoke(monkeypatch, call, db, user):
     details = {"caller_authid": user.email, "caller_authrole": helpers.ROLE_CRYPTOSIGN_USER}
 
-    # Someone else's share, or none: not found.
-    use_share(monkeypatch, make_share())
+    # Someone else's share, or none: not found, and not locked.
+    others = use_share(monkeypatch, make_share())
     await raises(uris.ERROR_SHARE_NOT_FOUND, call("com.deskconn.share.revoke", [SHARE_ID], details))
+    others.lock.assert_not_awaited()
     use_share(monkeypatch, None)
     await raises(uris.ERROR_SHARE_NOT_FOUND, call("com.deskconn.share.revoke", [SHARE_ID], details))
 
     share = make_share(owner_id=user.id)
     get_share = use_share(monkeypatch, share)
     await call("com.deskconn.share.revoke", [SHARE_ID], details)
-    get_share.assert_awaited_with(db, SHARE_ID, for_update=True)
+    get_share.assert_awaited_with(db, SHARE_ID)
+    get_share.lock.assert_awaited_with(db, share)
     revoked_at = share.revoked_at
     assert revoked_at is not None
 
@@ -630,20 +635,10 @@ async def test_sign_in_with_a_key_that_never_expires(call, sign_ins, router_sess
 @pytest.mark.asyncio
 async def test_a_deleted_account_is_forgotten_as_a_recipient(monkeypatch):
     from main import app
-    from deskconn.share.backend import share as share_backend
 
     assert "io.xconn.iam.account.on_delete" in app.topics
-    forget_recipient = share_backend.forget_recipient
     forget = AsyncMock()
     monkeypatch.setattr(api.share_backend, "forget_recipient", forget)
     handler = api.component.topics["io.xconn.iam.account.on_delete"]
     await handler({"id": str(uuid.uuid4()), "email": "Bob@example.com"}, [], db="db")
     forget.assert_awaited_once_with("db", "bob@example.com")
-
-    statements = []
-    db = MagicMock(execute=AsyncMock(side_effect=statements.append), commit=AsyncMock())
-    await forget_recipient(db, "bob@example.com")
-    revoke, remove = (str(stmt.compile()) for stmt in statements)
-    # Shares only for it are revoked; it's taken out of the rest.
-    assert "revoked_at" in revoke and "array_remove" in remove
-    db.commit.assert_awaited_once()
