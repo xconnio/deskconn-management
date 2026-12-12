@@ -11,7 +11,8 @@ PostgreSQL.
 - **Email:** delivers the router's codes and invitations (`com.deskconn.email.send`).
 - **CLI login:** the CLI's browser login, which approves a key with `principal.grant`.
 - **Shares:** files shared from a machine by link or to named accounts. Machines
-  call in through their own realm, and recipients join it with a ticket.
+  call in through their own realm, and recipients join it with a ticket
+  ([protocol](docs/shares.md)).
 
 ## How it fits
 
