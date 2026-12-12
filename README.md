@@ -3,7 +3,7 @@
 DeskConn's cloud service. Accounts, keys, machines, access and invitations are
 the router's (XConn's `xconn-iam`); this service adds what is DeskConn's own.
 Built with Python and [XConn](https://github.com/xconnio/xconn), it exposes RPCs
-through the DeskConn Hub and keeps its data in its own database, SQLite or
+through the DeskConn router and keeps its data in its own database, SQLite or
 PostgreSQL.
 
 ## Responsibilities
@@ -28,7 +28,7 @@ flowchart LR
     M <--> DB
 ```
 
-Management connects to the Hub's shared `com.deskconn` realm using
+Management connects to the router's shared `com.deskconn` realm using
 CryptoSign. It keeps its own database, a SQLite file or Postgres, and learns
 about accounts, keys and machines only through the router's `io.xconn.iam.*`
 procedures and events.
@@ -36,7 +36,7 @@ procedures and events.
 ## Local development
 
 Use Python 3.12 or newer, uv and Make; Docker Compose only for Postgres.
-Start with a working [DeskConn Hub](https://github.com/xconnio/deskconn-hub)
+Start with a working [DeskConn cloud router](https://github.com/xconnio/deskconn/tree/main/deploy/cloud-router)
 deployment and matching service credentials.
 
 ```sh
@@ -44,7 +44,7 @@ make setup
 ```
 
 This creates `.venv`, installs the service and test dependencies, and copies
-`example.env` to `.env`. Edit `.env` for the database, Hub connection, and email
+`example.env` to `.env`. Edit `.env` for the database, router connection, and email
 settings before continuing:
 
 ```sh
