@@ -1,20 +1,17 @@
 # DeskConn Management
 
-Identity, machine enrollment, and access management for
-[DeskConn](https://github.com/xconnio/deskconn).
-
-The service manages accounts, verification, client credentials, machine sharing,
-and invitations. Built with Python and [XConn](https://github.com/xconnio/xconn),
-it exposes RPCs through the DeskConn Hub and stores application data in PostgreSQL.
+DeskConn's cloud service. Accounts, keys, machines, access and invitations are
+the router's (XConn's `xconn-iam`); this service adds what is DeskConn's own.
+Built with Python and [XConn](https://github.com/xconnio/xconn), it exposes RPCs
+through the DeskConn Hub and keeps its data in its own database, SQLite or
+PostgreSQL.
 
 ## Responsibilities
 
-- **Accounts:** registration, email verification, login verification, and password reset.
-- **Credentials:** register and remove client devices and public-key principals.
-- **Machines:** enroll, list, update, and detach machines.
-- **Access:** manage machine roles, sharing, and invitations.
-- **Hub integration:** answer authentication and access checks, manage machine
-  realms, and publish credential and access updates.
+- **Email:** delivers the router's codes and invitations (`com.deskconn.email.send`).
+- **CLI login:** the CLI's browser login, which approves a key with `principal.grant`.
+- **Shares:** files shared from a machine by link or to named accounts. Machines
+  call in through their own realm, and recipients join it with a ticket.
 
 ## How it fits
 
@@ -23,20 +20,22 @@ flowchart LR
     C["CLI / Web / Mobile"]
     H["DeskConn Hub<br/>Relay router"]
     M["Management service"]
-    DB[("PostgreSQL")]
+    DB[("SQLite or PostgreSQL")]
 
     C <--> H
     H <-->|"RPCs and events"| M
+    H <--> DB
     M <--> DB
 ```
 
 Management connects to the Hub's shared `com.deskconn` realm using
-CryptoSign. The Hub routes application traffic and enforces its connection and
-procedure permissions; Management provides account and access data.
+CryptoSign. It keeps its own database, a SQLite file or Postgres, and learns
+about accounts, keys and machines only through the router's `io.xconn.iam.*`
+procedures and events.
 
 ## Local development
 
-Use Python 3.12 or newer, uv, Make, and Docker Compose for the local database.
+Use Python 3.12 or newer, uv and Make; Docker Compose only for Postgres.
 Start with a working [DeskConn Hub](https://github.com/xconnio/deskconn-hub)
 deployment and matching service credentials.
 
@@ -49,14 +48,14 @@ This creates `.venv`, installs the service and test dependencies, and copies
 settings before continuing:
 
 ```sh
-make db
+make migrate
 make run
 ```
 
-`make db` starts PostgreSQL, initializes the database roles, and applies Alembic
-migrations. The service uses the published XConn Python package; supported wheels
-include the native runtime, so normal installation needs neither Rust nor a
-sibling XConn checkout.
+`example.env` uses SQLite at `/var/lib/deskconn-services/deskconn.db`. For Postgres,
+run `make db` first and set `DESKCONN_DATABASE_URL` as `example.env` shows. The service uses the
+published XConn Python package; supported wheels include the native runtime, so
+normal installation needs neither Rust nor a sibling XConn checkout.
 
 See [configuration and deployment](docs/deployment.md) for connection URLs,
 CryptoSign credentials, email settings, Docker, and migrations.

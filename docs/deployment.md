@@ -1,8 +1,10 @@
 # Configuration and deployment
 
-DeskConn Management requires PostgreSQL and a running
+DeskConn Management needs its own database, SQLite or PostgreSQL, and a running
 [DeskConn Hub](https://github.com/xconnio/deskconn-hub). It joins the shared
-`com.deskconn` realm as a service using CryptoSign.
+`com.deskconn` realm as a service using CryptoSign. It reads accounts, keys and
+machines only through the router's `io.xconn.iam.*` procedures and events, never
+its database.
 
 The Docker image, Compose service, database, and several environment variables
 retain the historical `deskconn-account-service` name. These identifiers have
@@ -20,15 +22,15 @@ uv pip install -e '.[test]'
 
 | Variable | Purpose |
 | --- | --- |
-| `DESKCONN_DATABASE_URL` | SQLAlchemy connection URL using `postgresql+asyncpg` |
-| `DESKCONN_POSTGRES_HOST` | PostgreSQL host used by the example connection URL |
-| `ACCOUNT_SERVICE_DB_USER`, `ACCOUNT_SERVICE_DB_PASSWORD` | Management database credentials; also used by database initialization |
-| `ROUTER_DB_USER`, `ROUTER_DB_PASSWORD` | Hub database credentials created by database initialization |
+| `DESKCONN_DATABASE_URL` | `sqlite+aiosqlite:///<file>` or `postgresql+asyncpg://…` |
+| `ACCOUNT_SERVICE_DB_USER`, `ACCOUNT_SERVICE_DB_PASSWORD` | Postgres only: Management's role; also used by `make db` |
 | `ROUTER_URL` | Hub WAMP endpoint; for local RawSocket, use `rs://127.0.0.1:8084/rs` |
 | `DESKCONN_ACCOUNT_AUTHID` | Service identity; the supplied deployment uses `deskconn-account-service` |
 | `DESKCONN_ACCOUNT_PRIVATE_KEY` | Service CryptoSign private key; its public key must match the Hub configuration |
 | `X_DEBUG` | When true, prints email contents including verification codes instead of sending them |
 | `RESEND_API_KEY` | Required for email delivery when debug mode is disabled |
+| `DESKCONN_CLI_LOGIN_URL` | Where the CLI's browser login is approved |
+| `DESKCONN_SHARE_URL` | The share site, for named shares' links |
 
 Use deployment-specific credentials outside local development. Configure the
 Hub's `DESKCONN_ACCOUNT_SERVICE_PUBLIC_KEY` to match the service key. The service
@@ -38,37 +40,36 @@ The host example defaults to a WebSocket URL; set `ROUTER_URL` explicitly to an
 endpoint enabled by your Hub. The Python client also supports RawSocket with
 `rs://`; `rss://` is not the spelling used by this transport.
 
-## Router realm inventory
-
-The private `com.deskconn.realm.list` RPC takes no arguments and returns one
-positional result containing a list of `{realm, authid}` records for attached
-machines. The router must disclose the caller's role and grant call permission
-to its internal `xconnio:deskconn:router` role. Management rejects calls from
-other roles, including calls with no disclosed role.
-
 ## Database and migrations
 
-For the local Compose database and host-run service, keep
-`DESKCONN_POSTGRES_HOST=localhost`:
+The database is Management's alone; the Hub keeps its own.
 
-```sh
-make db
-```
+- **SQLite:** one file on a local disk, such as
+  `/var/lib/deskconn-services/deskconn.db`. Back it up with
+  `sqlite3 deskconn.db ".backup <file>"`.
+- **Postgres:** `make db` starts it and creates Management's role.
 
-For an existing database, apply migrations with:
+Then, on the host:
 
 ```sh
 make migrate
 ```
 
-To create a migration after a model change:
+With SQLite in production, migrate in the service's container instead, as root,
+so the database's files keep one owner:
+
+```sh
+docker compose run --rm deskconn-account-service alembic upgrade head
+```
+
+To create a migration after a model change, against Postgres (it refuses
+SQLite, where autogenerate can't match the models' schemas):
 
 ```sh
 make migration name=describe_the_change
 ```
 
-Review generated migrations before applying them. Hub and Management must use
-the same DeskConn database, with their respective database roles.
+Review generated migrations, and check they run on both databases.
 
 ## Email
 
@@ -87,13 +88,16 @@ sync its templates with:
 ## Docker
 
 The included Compose setup shares the `deskconn` Docker network with the Hub.
-Initialize and migrate the database from the host first, then configure `.env`
-for service-to-service addresses:
+Migrate the database first (above), then configure `.env` for service-to-service
+addresses:
 
 ```dotenv
-DESKCONN_POSTGRES_HOST=deskconn-account-service-postgres
 ROUTER_URL=rs://deskconn-hub:8084/rs
 ```
+
+With SQLite, the service mounts `/var/lib/deskconn-services`. With
+Postgres, use the `deskconn-account-service-postgres` host in
+`DESKCONN_DATABASE_URL`.
 
 Start the service:
 
@@ -103,8 +107,8 @@ make run-docker
 
 The Compose service runs `xconnio/deskconn-account-service:latest`; it does not
 build the local checkout automatically. Override the image to test your own
-build. When running migrations from the host again, restore the database host
-to `localhost` or provide a host-reachable `DESKCONN_DATABASE_URL`.
+build. When running migrations from the host again, use a host-reachable
+`DESKCONN_DATABASE_URL`.
 
 For the complete local DeskConn stack, see the
 [DeskConn self-hosting guide](https://github.com/xconnio/deskconn/blob/main/docs/self-hosting.md).
