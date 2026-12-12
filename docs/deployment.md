@@ -1,7 +1,7 @@
 # Configuration and deployment
 
 DeskConn Management needs its own database, SQLite or PostgreSQL, and a running
-[DeskConn Hub](https://github.com/xconnio/deskconn-hub). It joins the shared
+[DeskConn cloud router](https://github.com/xconnio/deskconn/tree/main/deploy/cloud-router). It joins the shared
 `com.deskconn` realm as a service using CryptoSign. It reads accounts, keys and
 machines only through the router's `io.xconn.iam.*` procedures and events, never
 its database.
@@ -24,20 +24,20 @@ uv pip install -e '.[test]'
 | --- | --- |
 | `DESKCONN_DATABASE_URL` | `sqlite+aiosqlite:///<file>` or `postgresql+asyncpg://…` |
 | `ACCOUNT_SERVICE_DB_USER`, `ACCOUNT_SERVICE_DB_PASSWORD` | Postgres only: Management's role; also used by `make db` |
-| `ROUTER_URL` | Hub WAMP endpoint; for local RawSocket, use `rs://127.0.0.1:8084/rs` |
+| `ROUTER_URL` | Router WAMP endpoint; for local RawSocket, use `rs://127.0.0.1:8084/rs` |
 | `DESKCONN_ACCOUNT_AUTHID` | Service identity; the supplied deployment uses `deskconn-account-service` |
-| `DESKCONN_ACCOUNT_PRIVATE_KEY` | Service CryptoSign private key; its public key must match the Hub configuration |
+| `DESKCONN_ACCOUNT_PRIVATE_KEY` | Service CryptoSign private key; its public key must match the router's configuration |
 | `X_DEBUG` | When true, prints email contents including verification codes instead of sending them |
 | `RESEND_API_KEY` | Required for email delivery when debug mode is disabled |
 | `DESKCONN_CLI_LOGIN_URL` | Where the CLI's browser login is approved |
 | `DESKCONN_SHARE_URL` | The share site, for named shares' links |
 
-Use deployment-specific credentials outside local development. Configure the
-Hub's `DESKCONN_ACCOUNT_SERVICE_PUBLIC_KEY` to match the service key. The service
-identity must have permission to register its RPCs and perform its Hub operations.
+Use deployment-specific credentials outside local development. The service's
+public key goes in the router's `router.yaml`, under the `deskconn-account-service`
+user, whose role lets it register its RPCs and call the `io.xconn.iam.*` it needs.
 
 The host example defaults to a WebSocket URL; set `ROUTER_URL` explicitly to an
-endpoint enabled by your Hub. The Python client also supports RawSocket with
+endpoint enabled by your router. The Python client also supports RawSocket with
 `rs://`; `rss://` is not the spelling used by this transport.
 
 ## Database and migrations
